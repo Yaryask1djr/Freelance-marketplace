@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 
@@ -75,6 +76,33 @@ export function apiErrorResponse(err: unknown) {
       },
       { status: 400 }
     );
+  }
+
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    if (err.code === "P2002") {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: {
+            code: "CONFLICT" satisfies ErrorCode,
+            message: "A record with this unique value already exists.",
+          },
+        },
+        { status: 409 }
+      );
+    }
+    if (err.code === "P2025") {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: {
+            code: "NOT_FOUND" satisfies ErrorCode,
+            message: "Requested record was not found.",
+          },
+        },
+        { status: 404 }
+      );
+    }
   }
 
   console.error("[API_ERROR]", err);

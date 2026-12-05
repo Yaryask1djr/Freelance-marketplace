@@ -2,10 +2,15 @@ import http from "http";
 import { Server } from "socket.io";
 import { decode } from "next-auth/jwt";
 import { prisma } from "../src/lib/prisma";
+import { enforceRateLimit } from "../src/lib/rate-limit";
 
 const PORT = Number(process.env.SOCKET_PORT ?? "4000");
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
 const AUTH_SECRET = process.env.NEXTAUTH_SECRET ?? "";
+
+if (process.env.NODE_ENV === "production" && AUTH_SECRET.length < 32) {
+  throw new Error("NEXTAUTH_SECRET (>=32 chars) must be configured for socket service.");
+}
 
 function extractCookieToken(cookieHeader: string | undefined): string | null {
   if (!cookieHeader) return null;
@@ -85,6 +90,7 @@ io.on("connection", (socket) => {
       ack?: (res: { ok: boolean; error?: string; message?: unknown }) => void
     ) => {
       try {
+        enforceRateLimit(`socket_msg:${userId}`, 30, 60_000);
         const body = payload?.body?.trim();
         if (!payload?.conversationId || !body || body.length > 4000) {
           ack?.({ ok: false, error: "Invalid message payload" });
@@ -130,6 +136,7 @@ io.on("connection", (socket) => {
   );
 
   socket.on("typing:start", (conversationId: string) => {
+    if (!conversationId || !socket.rooms.has(`conv:${conversationId}`)) return;
     socket.to(`conv:${conversationId}`).emit("typing:start", {
       conversationId,
       userId,
@@ -138,6 +145,7 @@ io.on("connection", (socket) => {
   });
 
   socket.on("typing:stop", (conversationId: string) => {
+    if (!conversationId || !socket.rooms.has(`conv:${conversationId}`)) return;
     socket.to(`conv:${conversationId}`).emit("typing:stop", {
       conversationId,
       userId,

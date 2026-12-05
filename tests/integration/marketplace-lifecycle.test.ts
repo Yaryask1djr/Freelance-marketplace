@@ -32,36 +32,38 @@ import { SessionActor } from "@/modules/auth/policies";
 import { clearRateLimitBuckets } from "@/lib/rate-limit";
 
 async function cleanDatabase() {
-  await prisma.auditLog.deleteMany();
-  await prisma.outboxEvent.deleteMany();
-  await prisma.notification.deleteMany();
-  await prisma.message.deleteMany();
-  await prisma.conversationMember.deleteMany();
-  await prisma.conversation.deleteMany();
-  await prisma.disputeEvidence.deleteMany();
-  await prisma.dispute.deleteMany();
-  await prisma.report.deleteMany();
-  await prisma.review.deleteMany();
-  await prisma.ledgerEntry.deleteMany();
-  await prisma.ledgerAccount.deleteMany();
-  await prisma.payout.deleteMany();
-  await prisma.paymentEvent.deleteMany();
-  await prisma.payment.deleteMany();
-  await prisma.deliverable.deleteMany();
-  await prisma.milestone.deleteMany();
-  await prisma.contract.deleteMany();
-  await prisma.proposal.deleteMany();
-  await prisma.savedProject.deleteMany();
-  await prisma.projectSkill.deleteMany();
-  await prisma.project.deleteMany();
-  await prisma.portfolioAsset.deleteMany();
-  await prisma.portfolioItem.deleteMany();
-  await prisma.freelancerSkill.deleteMany();
-  await prisma.freelancerProfile.deleteMany();
-  await prisma.clientProfile.deleteMany();
-  await prisma.verificationToken.deleteMany();
-  await prisma.userRole.deleteMany();
-  await prisma.user.deleteMany();
+  await prisma.$transaction([
+    prisma.auditLog.deleteMany(),
+    prisma.outboxEvent.deleteMany(),
+    prisma.notification.deleteMany(),
+    prisma.message.deleteMany(),
+    prisma.conversationMember.deleteMany(),
+    prisma.conversation.deleteMany(),
+    prisma.disputeEvidence.deleteMany(),
+    prisma.dispute.deleteMany(),
+    prisma.report.deleteMany(),
+    prisma.review.deleteMany(),
+    prisma.ledgerEntry.deleteMany(),
+    prisma.ledgerAccount.deleteMany(),
+    prisma.payout.deleteMany(),
+    prisma.paymentEvent.deleteMany(),
+    prisma.payment.deleteMany(),
+    prisma.deliverable.deleteMany(),
+    prisma.milestone.deleteMany(),
+    prisma.contract.deleteMany(),
+    prisma.proposal.deleteMany(),
+    prisma.savedProject.deleteMany(),
+    prisma.projectSkill.deleteMany(),
+    prisma.project.deleteMany(),
+    prisma.portfolioAsset.deleteMany(),
+    prisma.portfolioItem.deleteMany(),
+    prisma.freelancerSkill.deleteMany(),
+    prisma.freelancerProfile.deleteMany(),
+    prisma.clientProfile.deleteMany(),
+    prisma.verificationToken.deleteMany(),
+    prisma.userRole.deleteMany(),
+    prisma.user.deleteMany(),
+  ]);
 }
 
 describe("Marketplace end-to-end transactional & security flows", () => {

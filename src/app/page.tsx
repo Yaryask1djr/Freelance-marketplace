@@ -161,7 +161,10 @@ export default async function HomePage() {
                     project.budgetType
                   )}
                 </span>
-                <span>{project._count.proposals} proposals</span>
+                <span>
+                  {project._count.proposals}{" "}
+                  {project._count.proposals === 1 ? "proposal" : "proposals"}
+                </span>
               </div>
             </Card>
           ))}

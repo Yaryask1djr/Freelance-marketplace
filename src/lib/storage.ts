@@ -137,6 +137,13 @@ export function verifySignedFileToken(fileKey: string, expParam: string | null, 
 
 export async function readStoredFile(fileKey: string): Promise<Buffer> {
   const safeKey = path.basename(fileKey);
-  const fullPath = path.join(getStorageDir(), safeKey);
-  return fs.readFile(fullPath);
+  const fullPath = path.join(/*turbopackIgnore: true*/ getStorageDir(), safeKey);
+  try {
+    return await fs.readFile(fullPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      throw new AppError("NOT_FOUND", "Requested file was not found.");
+    }
+    throw err;
+  }
 }

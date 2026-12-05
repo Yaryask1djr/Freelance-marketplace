@@ -43,24 +43,40 @@ export async function listUserConversations(userId: string) {
     orderBy: { conversation: { updatedAt: "desc" } },
   });
 
-  const results = await Promise.all(
-    memberships.map(async (m) => {
-      const unreadCount = await prisma.message.count({
-        where: {
-          conversationId: m.conversationId,
-          senderId: { not: userId },
-          ...(m.lastReadAt ? { createdAt: { gt: m.lastReadAt } } : {}),
-        },
-      });
-      return {
-        ...m.conversation,
-        unreadCount,
-        lastReadAt: m.lastReadAt,
-      };
-    })
-  );
+  if (memberships.length === 0) return [];
 
-  return results;
+  // Fetch incoming messages across all joined conversations in a single batched query
+  const convIds = memberships.map((m) => m.conversationId);
+  const incomingMessages = await prisma.message.findMany({
+    where: {
+      conversationId: { in: convIds },
+      senderId: { not: userId },
+    },
+    select: {
+      conversationId: true,
+      createdAt: true,
+    },
+  });
+
+  const lastReadByConv = new Map(
+    memberships.map((m) => [m.conversationId, m.lastReadAt])
+  );
+  const unreadByConv = new Map<string, number>();
+  for (const msg of incomingMessages) {
+    const lastRead = lastReadByConv.get(msg.conversationId);
+    if (!lastRead || msg.createdAt > lastRead) {
+      unreadByConv.set(
+        msg.conversationId,
+        (unreadByConv.get(msg.conversationId) ?? 0) + 1
+      );
+    }
+  }
+
+  return memberships.map((m) => ({
+    ...m.conversation,
+    unreadCount: unreadByConv.get(m.conversationId) ?? 0,
+    lastReadAt: m.lastReadAt,
+  }));
 }
 
 export async function createOrFindConversation(

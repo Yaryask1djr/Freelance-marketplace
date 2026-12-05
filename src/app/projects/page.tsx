@@ -134,7 +134,10 @@ export default async function ProjectsDirectoryPage({
                     <span>Level: {project.experienceLevel}</span>
                     <span>Duration: {project.durationLabel}</span>
                     <span>Posted {formatUtcDate(project.createdAt)}</span>
-                    <span>{project._count.proposals} proposals</span>
+                    <span>
+                      {project._count.proposals}{" "}
+                      {project._count.proposals === 1 ? "proposal" : "proposals"}
+                    </span>
                   </div>
                 </div>
                 <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">

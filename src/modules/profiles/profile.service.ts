@@ -8,13 +8,23 @@ import {
 } from "@/lib/constants";
 import { SessionActor, requireRole } from "@/modules/auth/policies";
 import { writeAuditLog } from "@/modules/audit/audit.service";
+import { isSafeHttpUrl } from "@/lib/utils";
+
+const safeHttpUrlSchema = z
+  .string()
+  .trim()
+  .url()
+  .max(300)
+  .refine((val) => isSafeHttpUrl(val), {
+    message: "URL must use http:// or https:// protocol.",
+  });
 
 export const clientProfileSchema = z.object({
   displayName: z.string().trim().min(2).max(100),
   organization: z.string().trim().max(120).optional().nullable(),
   industry: z.string().trim().max(80).optional().nullable(),
   location: z.string().trim().max(100).optional().nullable(),
-  website: z.string().trim().url().max(200).optional().or(z.literal("")).nullable(),
+  website: safeHttpUrlSchema.optional().or(z.literal("")).nullable(),
   bio: z.string().trim().max(2000).optional().nullable(),
 });
 
@@ -36,7 +46,7 @@ export const freelancerProfileSchema = z.object({
 export const portfolioItemSchema = z.object({
   title: z.string().trim().min(3).max(120),
   summary: z.string().trim().min(10).max(2000),
-  projectUrl: z.string().trim().url().max(300).optional().or(z.literal("")).nullable(),
+  projectUrl: safeHttpUrlSchema.optional().or(z.literal("")).nullable(),
   isPublished: z.boolean().default(true),
   assets: z
     .array(

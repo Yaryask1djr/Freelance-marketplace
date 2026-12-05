@@ -7,6 +7,7 @@ import {
   enqueueOutboxEvent,
   processPendingOutboxEvents,
 } from "@/modules/notifications/outbox.service";
+import { postRefundLedgerReversal } from "@/modules/payments/payment.service";
 
 export const createDisputeSchema = z.object({
   contractId: z.string().min(1),
@@ -165,11 +166,6 @@ export async function resolveDisputeAsOfficer(
     });
 
     if (isResolved) {
-      await tx.contract.update({
-        where: { id: dispute.contractId },
-        data: { status: "ACTIVE" },
-      });
-
       if (dispute.milestoneId && data.status === "RESOLVED_FREELANCER") {
         await tx.milestone.update({
           where: { id: dispute.milestoneId },
@@ -184,11 +180,41 @@ export async function resolveDisputeAsOfficer(
           where: { id: dispute.milestoneId },
           data: { status: "CANCELLED" },
         });
-        await tx.payment.updateMany({
+        const disputedPayments = await tx.payment.findMany({
           where: { milestoneId: dispute.milestoneId, status: "DISPUTED" },
-          data: { status: "REFUNDED" },
         });
+        for (const pay of disputedPayments) {
+          await tx.payment.update({
+            where: { id: pay.id },
+            data: { status: "REFUNDED" },
+          });
+          await postRefundLedgerReversal(tx, pay);
+        }
       }
+
+      const milestones = await tx.milestone.findMany({
+        where: { contractId: dispute.contractId },
+      });
+      const allCancelled =
+        milestones.length > 0 &&
+        milestones.every((m) => m.status === "CANCELLED");
+      const allDone =
+        milestones.length > 0 &&
+        !allCancelled &&
+        milestones.every((m) =>
+          ["APPROVED", "RELEASED", "CANCELLED"].includes(m.status)
+        );
+
+      await tx.contract.update({
+        where: { id: dispute.contractId },
+        data: {
+          status: allCancelled
+            ? "CANCELLED"
+            : allDone
+            ? "COMPLETED"
+            : "ACTIVE",
+        },
+      });
     }
 
     await writeAuditLog(tx, {

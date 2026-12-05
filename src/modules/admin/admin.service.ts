@@ -58,6 +58,17 @@ export async function updateUserByAdmin(
   const target = await prisma.user.findUnique({ where: { id: targetUserId } });
   if (!target) throw new AppError("NOT_FOUND", "Target user not found.");
 
+  if (
+    targetUserId === actor.id &&
+    (data.status === "SUSPENDED" ||
+      (data.roles && !data.roles.includes("ADMIN")))
+  ) {
+    throw new AppError(
+      "CONFLICT",
+      "Administrators cannot suspend themselves or remove their own ADMIN role."
+    );
+  }
+
   return prisma.$transaction(async (tx) => {
     if (data.status) {
       await tx.user.update({

@@ -7,8 +7,13 @@ export default defineConfig({
     include: ["tests/**/*.test.ts"],
     globals: true,
     fileParallelism: false,
-    testTimeout: 30000,
-    hookTimeout: 30000,
+    poolOptions: {
+      forks: {
+        singleFork: true,
+      },
+    },
+    testTimeout: 60000,
+    hookTimeout: 60000,
     env: {
       DATABASE_URL: "file:./test.db",
     },

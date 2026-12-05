@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getPublicFreelancerByUserId } from "@/modules/profiles/profile.service";
 import { formatMoney } from "@/lib/money";
-import { formatUtcDate } from "@/lib/utils";
+import { formatUtcDate, isSafeHttpUrl } from "@/lib/utils";
 import { Badge, Card, StatusBadge } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 
@@ -116,11 +116,11 @@ export default async function FreelancerPublicProfilePage({
               <Card key={item.id}>
                 <h3 className="font-semibold text-[#172554]">{item.title}</h3>
                 <p className="mt-1.5 text-sm text-slate-600">{item.summary}</p>
-                {item.projectUrl ? (
+                {isSafeHttpUrl(item.projectUrl) ? (
                   <a
-                    href={item.projectUrl}
+                    href={item.projectUrl!}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="mt-2 inline-block text-xs font-medium text-[#2563EB] hover:underline"
                   >
                     External Case Study →

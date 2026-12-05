@@ -117,12 +117,32 @@ export async function updateProject(
   const existing = await prisma.project.findUnique({ where: { id: projectId } });
   if (!existing) throw new AppError("NOT_FOUND", "Project not found.");
 
-  const isStaff = hasRole(actor, "ADMIN") || hasRole(actor, "SUPPORT");
-  if (existing.clientId !== actor.id && !isStaff) {
+  const isOwner = existing.clientId === actor.id;
+  const isAdmin = hasRole(actor, "ADMIN");
+  const isSupport = hasRole(actor, "SUPPORT");
+  if (!isOwner && !isAdmin && !isSupport) {
     throw new AppError("FORBIDDEN", "Only the project owner can update this project.");
   }
 
   const data = updateProjectSchema.parse(input);
+
+  // Support officers may moderate visibility (PAUSED/CLOSED), not rewrite client content/budgets.
+  if (!isOwner && !isAdmin && isSupport) {
+    const allowedSupportKeys = new Set(["status"]);
+    const providedKeys = Object.entries(data)
+      .filter(([, v]) => v !== undefined)
+      .map(([k]) => k);
+    const hasDisallowedEdits = providedKeys.some((k) => !allowedSupportKeys.has(k));
+    if (
+      hasDisallowedEdits ||
+      (data.status && !["PAUSED", "CLOSED"].includes(data.status))
+    ) {
+      throw new AppError(
+        "FORBIDDEN",
+        "Support officers can only pause or close projects for moderation."
+      );
+    }
+  }
 
   if (data.status && data.status !== existing.status) {
     const allowed = ALLOWED_PROJECT_TRANSITIONS[existing.status as ProjectStatusType] ?? [];

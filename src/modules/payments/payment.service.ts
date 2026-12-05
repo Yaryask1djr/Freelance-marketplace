@@ -18,6 +18,33 @@ export const checkoutSchema = z.object({
   idempotencyKey: z.string().min(8).max(120).optional(),
 });
 
+// In-process per-user mutex to serialize payout withdrawals and prevent concurrent overdrafts.
+// Note: In a multi-instance deployment, pair with PostgreSQL SELECT ... FOR UPDATE or Redis lock.
+const userPayoutLocks = new Map<string, Promise<unknown>>();
+
+async function withUserPayoutLock<T>(
+  userId: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const prev = userPayoutLocks.get(userId) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => gate);
+  userPayoutLocks.set(userId, chained);
+
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (userPayoutLocks.get(userId) === chained) {
+      userPayoutLocks.delete(userId);
+    }
+  }
+}
+
 async function getOrCreateLedgerAccount(
   tx: Prisma.TransactionClient,
   params: { userId: string | null; accountType: LedgerAccountType; currency: string }
@@ -81,6 +108,70 @@ async function postBalancedLedgerPair(
   });
 }
 
+/**
+ * Unwinds pending hold and clearing ledger entries when a funded/disputed payment is refunded.
+ */
+export async function postRefundLedgerReversal(
+  tx: Prisma.TransactionClient,
+  payment: {
+    id: string;
+    contractId: string;
+    payeeId: string;
+    amountMinor: number;
+    netAmountMinor: number;
+    currency: string;
+    status: string;
+  }
+) {
+  const alreadyReversed = await tx.ledgerEntry.findFirst({
+    where: { paymentId: payment.id, reference: `REFUND-HOLD-${payment.id}` },
+  });
+  if (alreadyReversed) return;
+
+  const hasFundingEntries = await tx.ledgerEntry.findFirst({
+    where: { paymentId: payment.id, reference: `FUND-${payment.id}` },
+  });
+  if (!hasFundingEntries) return;
+
+  const clearingAcct = await getOrCreateLedgerAccount(tx, {
+    userId: null,
+    accountType: "PROVIDER_CLEARING",
+    currency: payment.currency,
+  });
+  const holdingAcct = await getOrCreateLedgerAccount(tx, {
+    userId: null,
+    accountType: "PLATFORM_HOLDING",
+    currency: payment.currency,
+  });
+  const freelancerPendingAcct = await getOrCreateLedgerAccount(tx, {
+    userId: payment.payeeId,
+    accountType: "USER_PENDING",
+    currency: payment.currency,
+  });
+
+  await postBalancedLedgerPair(tx, {
+    debitAccountId: freelancerPendingAcct.id,
+    creditAccountId: holdingAcct.id,
+    amountMinor: payment.netAmountMinor,
+    currency: payment.currency,
+    paymentId: payment.id,
+    contractId: payment.contractId,
+    reference: `REFUND-HOLD-${payment.id}`,
+    description: `Refund reversal from freelancer pending balance`,
+  });
+
+  await postBalancedLedgerPair(tx, {
+    debitAccountId: holdingAcct.id,
+    creditAccountId: clearingAcct.id,
+    amountMinor: payment.amountMinor,
+    currency: payment.currency,
+    paymentId: payment.id,
+    contractId: payment.contractId,
+    reference: `REFUND-CLEAR-${payment.id}`,
+    description: `Refund returned through clearing account`,
+  });
+}
+
 export async function createMilestoneCheckout(
   actor: SessionActor,
   input: z.infer<typeof checkoutSchema>
@@ -124,6 +215,28 @@ export async function createMilestoneCheckout(
         existingByKey.id
       )}&ref=${encodeURIComponent(existingByKey.providerRef)}`,
     };
+  }
+
+  // Prevent duplicate funding on an already-funded milestone
+  const existingFunded = await prisma.payment.findFirst({
+    where: {
+      milestoneId: milestone.id,
+      status: {
+        in: [
+          "FUNDS_RECORDED",
+          "ELIGIBLE_FOR_RELEASE",
+          "TRANSFER_PENDING",
+          "TRANSFERRED",
+          "SUCCEEDED",
+        ],
+      },
+    },
+  });
+  if (existingFunded) {
+    throw new AppError(
+      "CONFLICT",
+      "This milestone already has a verified payment recorded."
+    );
   }
 
   const { platformFeeMinor, netMinor } = calculateFeeBreakdown(milestone.amountMinor);
@@ -181,7 +294,6 @@ export async function processPaymentWebhook(
   const provider = getPaymentProvider();
   const verified = provider.verifyWebhook(rawBody, signatureHeader);
 
-  // Fast idempotency check
   const duplicate = await prisma.paymentEvent.findUnique({
     where: { providerEventId: verified.providerEventId },
   });
@@ -223,7 +335,6 @@ export async function processPaymentWebhook(
         err instanceof Prisma.PrismaClientKnownRequestError &&
         err.code === "P2002"
       ) {
-        // Concurrent duplicate webhook event safely ignored
         return;
       }
       throw err;
@@ -231,9 +342,9 @@ export async function processPaymentWebhook(
 
     if (verified.eventType === "payment.succeeded") {
       if (
-        payment.status === "FUNDS_RECORDED" ||
-        payment.status === "ELIGIBLE_FOR_RELEASE" ||
-        payment.status === "TRANSFERRED"
+        ["FUNDS_RECORDED", "ELIGIBLE_FOR_RELEASE", "TRANSFERRED"].includes(
+          payment.status
+        )
       ) {
         return;
       }
@@ -243,10 +354,14 @@ export async function processPaymentWebhook(
           ? "ELIGIBLE_FOR_RELEASE"
           : "FUNDS_RECORDED";
 
-      await tx.payment.update({
-        where: { id: payment.id },
+      const updatedCount = await tx.payment.updateMany({
+        where: {
+          id: payment.id,
+          status: { in: ["CREATED", "PENDING_PROVIDER_CONFIRMATION", "SUCCEEDED"] },
+        },
         data: { status: nextPaymentStatus },
       });
+      if (updatedCount.count !== 1) return;
 
       if (payment.milestoneId && payment.milestone?.status === "PENDING") {
         await tx.milestone.update({
@@ -301,15 +416,31 @@ export async function processPaymentWebhook(
         linkUrl: `/contracts/${payment.contractId}`,
       });
     } else if (verified.eventType === "payment.failed") {
-      await tx.payment.update({
-        where: { id: payment.id },
+      await tx.payment.updateMany({
+        where: {
+          id: payment.id,
+          status: { in: ["CREATED", "PENDING_PROVIDER_CONFIRMATION"] },
+        },
         data: { status: "FAILED" },
       });
     } else if (verified.eventType === "payment.refunded") {
-      await tx.payment.update({
-        where: { id: payment.id },
+      const refunded = await tx.payment.updateMany({
+        where: {
+          id: payment.id,
+          status: {
+            in: [
+              "FUNDS_RECORDED",
+              "ELIGIBLE_FOR_RELEASE",
+              "DISPUTED",
+              "REFUND_PENDING",
+            ],
+          },
+        },
         data: { status: "REFUNDED" },
       });
+      if (refunded.count === 1) {
+        await postRefundLedgerReversal(tx, payment);
+      }
     }
 
     await writeAuditLog(tx, {
@@ -327,7 +458,7 @@ export async function processPaymentWebhook(
 
 /**
  * Releases funds for an approved milestone / eligible payment from USER_PENDING
- * to USER_AVAILABLE and records PLATFORM_FEES.
+ * to USER_AVAILABLE using a conditional update inside a transaction to prevent double-release.
  */
 export async function releaseEligibleMilestonePayment(
   actor: SessionActor,
@@ -367,10 +498,19 @@ export async function releaseEligibleMilestonePayment(
   });
 
   const updated = await prisma.$transaction(async (tx) => {
-    const res = await tx.payment.update({
-      where: { id: payment.id },
+    const claim = await tx.payment.updateMany({
+      where: {
+        id: payment.id,
+        status: { in: ["ELIGIBLE_FOR_RELEASE", "FUNDS_RECORDED"] },
+      },
       data: { status: transfer.status },
     });
+    if (claim.count !== 1) {
+      throw new AppError(
+        "CONFLICT",
+        "Payment was already released or changed state concurrently."
+      );
+    }
 
     if (payment.milestoneId) {
       await tx.milestone.update({
@@ -438,34 +578,48 @@ export async function releaseEligibleMilestonePayment(
       linkUrl: "/freelancer/earnings",
     });
 
-    return res;
+    return tx.payment.findUniqueOrThrow({ where: { id: payment.id } });
   });
 
   await processPendingOutboxEvents();
   return updated;
 }
 
-export async function getUserFinancialSummary(userId: string) {
-  const accounts = await prisma.ledgerAccount.findMany({
+async function computeAccountBalancesInDb(
+  db: Prisma.TransactionClient | typeof prisma,
+  userId: string
+): Promise<Record<string, number>> {
+  const accounts = await db.ledgerAccount.findMany({
     where: { userId },
-    include: {
-      entries: true,
-    },
+    select: { id: true, accountType: true },
+  });
+  if (accounts.length === 0) return {};
+
+  const grouped = await db.ledgerEntry.groupBy({
+    by: ["ledgerAccountId", "direction"],
+    where: { ledgerAccountId: { in: accounts.map((a) => a.id) } },
+    _sum: { amountMinor: true },
   });
 
-  const computeBalance = (type: LedgerAccountType) => {
-    const acct = accounts.find((a) => a.accountType === type);
-    if (!acct) return 0;
-    return acct.entries.reduce(
-      (sum, e) => sum + (e.direction === "CREDIT" ? e.amountMinor : -e.amountMinor),
-      0
-    );
-  };
+  const byId = new Map(accounts.map((a) => [a.id, a.accountType]));
+  const balances: Record<string, number> = {};
+  for (const row of grouped) {
+    const type = byId.get(row.ledgerAccountId);
+    if (!type) continue;
+    const amt = row._sum.amountMinor ?? 0;
+    balances[type] =
+      (balances[type] ?? 0) + (row.direction === "CREDIT" ? amt : -amt);
+  }
+  return balances;
+}
 
-  const [payments, payouts] = await Promise.all([
+export async function getUserFinancialSummary(userId: string) {
+  const [balances, payments, payouts] = await Promise.all([
+    computeAccountBalancesInDb(prisma, userId),
     prisma.payment.findMany({
       where: { OR: [{ payerId: userId }, { payeeId: userId }] },
       orderBy: { createdAt: "desc" },
+      take: 50,
       include: {
         contract: { select: { id: true, title: true } },
         milestone: { select: { id: true, title: true } },
@@ -474,12 +628,13 @@ export async function getUserFinancialSummary(userId: string) {
     prisma.payout.findMany({
       where: { userId },
       orderBy: { createdAt: "desc" },
+      take: 50,
     }),
   ]);
 
   return {
-    availableBalanceMinor: computeBalance("USER_AVAILABLE"),
-    pendingBalanceMinor: computeBalance("USER_PENDING"),
+    availableBalanceMinor: balances["USER_AVAILABLE"] ?? 0,
+    pendingBalanceMinor: balances["USER_PENDING"] ?? 0,
     payments,
     payouts,
   };
@@ -490,54 +645,57 @@ export async function requestUserPayout(actor: SessionActor, amountMinor: number
     throw new AppError("VALIDATION_ERROR", "Payout amount must be a positive integer.");
   }
 
-  const summary = await getUserFinancialSummary(actor.id);
-  if (amountMinor > summary.availableBalanceMinor) {
-    throw new AppError(
-      "CONFLICT",
-      "Requested payout exceeds your available balance. Pending funds cannot be withdrawn."
-    );
-  }
+  return withUserPayoutLock(actor.id, () =>
+    prisma.$transaction(async (tx) => {
+      const balances = await computeAccountBalancesInDb(tx, actor.id);
+      const availableMinor = balances["USER_AVAILABLE"] ?? 0;
+      if (amountMinor > availableMinor) {
+        throw new AppError(
+          "CONFLICT",
+          "Requested payout exceeds your available balance. Pending funds cannot be withdrawn."
+        );
+      }
 
-  return prisma.$transaction(async (tx) => {
-    const availableAcct = await getOrCreateLedgerAccount(tx, {
-      userId: actor.id,
-      accountType: "USER_AVAILABLE",
-      currency: "NGN",
-    });
-    const clearingAcct = await getOrCreateLedgerAccount(tx, {
-      userId: null,
-      accountType: "PROVIDER_CLEARING",
-      currency: "NGN",
-    });
-
-    const payout = await tx.payout.create({
-      data: {
+      const availableAcct = await getOrCreateLedgerAccount(tx, {
         userId: actor.id,
+        accountType: "USER_AVAILABLE",
+        currency: "NGN",
+      });
+      const clearingAcct = await getOrCreateLedgerAccount(tx, {
+        userId: null,
+        accountType: "PROVIDER_CLEARING",
+        currency: "NGN",
+      });
+
+      const payout = await tx.payout.create({
+        data: {
+          userId: actor.id,
+          amountMinor,
+          currency: "NGN",
+          provider: process.env.PAYMENT_MODE ?? "mock",
+          providerRef: `mock_payout_${crypto.randomUUID()}`,
+          status: "PAID",
+        },
+      });
+
+      await postBalancedLedgerPair(tx, {
+        debitAccountId: availableAcct.id,
+        creditAccountId: clearingAcct.id,
         amountMinor,
         currency: "NGN",
-        provider: process.env.PAYMENT_MODE ?? "mock",
-        providerRef: `mock_payout_${crypto.randomUUID()}`,
-        status: "PAID",
-      },
-    });
+        reference: `PAYOUT-${payout.id}`,
+        description: `Simulated payout withdrawal ${payout.providerRef}`,
+      });
 
-    await postBalancedLedgerPair(tx, {
-      debitAccountId: availableAcct.id,
-      creditAccountId: clearingAcct.id,
-      amountMinor,
-      currency: "NGN",
-      reference: `PAYOUT-${payout.id}`,
-      description: `Simulated payout withdrawal ${payout.providerRef}`,
-    });
+      await writeAuditLog(tx, {
+        actorId: actor.id,
+        action: "PAYOUT_REQUESTED",
+        targetType: "Payout",
+        targetId: payout.id,
+        metadata: { amountMinor },
+      });
 
-    await writeAuditLog(tx, {
-      actorId: actor.id,
-      action: "PAYOUT_REQUESTED",
-      targetType: "Payout",
-      targetId: payout.id,
-      metadata: { amountMinor },
-    });
-
-    return payout;
-  });
+      return payout;
+    })
+  );
 }

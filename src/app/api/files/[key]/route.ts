@@ -20,6 +20,7 @@ export async function GET(
 
     const buffer = await readStoredFile(key);
     const ext = path.extname(key).toLowerCase();
+    const isInlineSafe = [".png", ".jpg", ".jpeg", ".webp", ".pdf"].includes(ext);
     const contentType =
       ext === ".png"
         ? "image/png"
@@ -35,7 +36,10 @@ export async function GET(
       status: 200,
       headers: {
         "Content-Type": contentType,
-        "Content-Disposition": `inline; filename="${path.basename(key)}"`,
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": `${
+          isInlineSafe ? "inline" : "attachment"
+        }; filename="${path.basename(key)}"`,
         "Cache-Control": "private, max-age=60",
       },
     });
