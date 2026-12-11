@@ -29,5 +29,69 @@ services:
       timeout: 5s
       retries: 5
 
+  app:
+    build:
+      context: .
+      args:
+        PRISMA_SCHEMA: prisma/schema.postgresql.prisma
+    container_name: fm-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/freelance_marketplace
+      REDIS_URL: redis://redis:6379
+      NEXTAUTH_URL: http://localhost:3000
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      NEXT_PUBLIC_SOCKET_URL: http://localhost:4000
+      SOCKET_INTERNAL_URL: http://socket:4000
+    ports:
+      - "3000:3000"
+    volumes:
+      - uploads_data:/app/storage/uploads
+    command: sh -c "npx prisma migrate deploy --schema prisma/schema.postgresql.prisma && npm start"
+
+  socket:
+    build:
+      context: .
+      args:
+        PRISMA_SCHEMA: prisma/schema.postgresql.prisma
+    container_name: fm-socket
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/freelance_marketplace
+      REDIS_URL: redis://redis:6379
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      SOCKET_PORT: "4000"
+    ports:
+      - "4000:4000"
+    command: npx tsx socket/server.ts
+
+  outbox-worker:
+    build:
+      context: .
+      args:
+        PRISMA_SCHEMA: prisma/schema.postgresql.prisma
+    container_name: fm-outbox-worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/freelance_marketplace
+    command: npm run worker:outbox
+
 volumes:
   postgres_data:
+  uploads_data:

@@ -2,10 +2,17 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { Download, Paperclip } from "lucide-react";
 import { formatMoney } from "@/lib/money";
 import { Button } from "@/components/ui/Button";
 import { Card, StatusBadge } from "@/components/ui/Card";
 import { FieldLabel, Input, Textarea } from "@/components/ui/FormControls";
+
+interface DeliverableAttachment {
+  fileKey: string;
+  fileName: string;
+  downloadUrl: string;
+}
 
 interface MilestoneView {
   id: string;
@@ -20,6 +27,7 @@ interface MilestoneView {
     version: number;
     notes: string;
     createdAt: string;
+    attachments: DeliverableAttachment[];
   }>;
   payments: Array<{
     id: string;
@@ -51,6 +59,12 @@ export function ContractWorkspaceClient({
     reason: string;
     status: string;
     resolutionNotes: string | null;
+    evidence: Array<{
+      id: string;
+      summary: string;
+      fileName: string | null;
+      downloadUrl: string | null;
+    }>;
   }>;
   reviews: Array<{
     id: string;
@@ -65,6 +79,7 @@ export function ContractWorkspaceClient({
   const [error, setError] = useState<string | null>(null);
 
   const [submitNotes, setSubmitNotes] = useState<Record<string, string>>({});
+  const [submitFiles, setSubmitFiles] = useState<Record<string, File | null>>({});
   const [revisionFeedback, setRevisionFeedback] = useState<Record<string, string>>({});
 
   const [newTitle, setNewTitle] = useState("");
@@ -108,15 +123,42 @@ export function ContractWorkspaceClient({
   async function submitDeliverable(milestoneId: string) {
     setBusyId(milestoneId);
     setError(null);
-    const res = await fetch(`/api/milestones/${milestoneId}/submit`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ notes: submitNotes[milestoneId] || "" }),
-    });
-    const json = await res.json();
-    setBusyId(null);
-    if (!json.ok) setError(json.error?.message || "Submission failed.");
-    else router.refresh();
+    try {
+      const attachmentKeys: string[] = [];
+      const selectedFile = submitFiles[milestoneId];
+      if (selectedFile) {
+        const fd = new FormData();
+        fd.append("file", selectedFile);
+        fd.append("scope", "deliverable");
+        const upRes = await fetch("/api/uploads", { method: "POST", body: fd });
+        const upJson = await upRes.json();
+        if (!upJson.ok) {
+          setError(upJson.error?.message || "Deliverable upload failed.");
+          setBusyId(null);
+          return;
+        }
+        attachmentKeys.push(upJson.data.fileKey);
+      }
+
+      const res = await fetch(`/api/milestones/${milestoneId}/submit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          notes: submitNotes[milestoneId] || "",
+          ...(attachmentKeys.length > 0 ? { attachmentKeys } : {}),
+        }),
+      });
+      const json = await res.json();
+      if (!json.ok) {
+        setError(json.error?.message || "Submission failed.");
+      } else {
+        setSubmitFiles((prev) => ({ ...prev, [milestoneId]: null }));
+        setSubmitNotes((prev) => ({ ...prev, [milestoneId]: "" }));
+        router.refresh();
+      }
+    } finally {
+      setBusyId(null);
+    }
   }
 
   async function reviewMilestone(
@@ -273,6 +315,23 @@ export function ContractWorkspaceClient({
                         Version {d.version}:
                       </span>{" "}
                       <span className="text-slate-700">{d.notes}</span>
+                      {d.attachments.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {d.attachments.map((att) => (
+                            <a
+                              key={att.fileKey}
+                              href={att.downloadUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-white px-2.5 py-1 text-xs font-medium text-[#2563EB] hover:bg-blue-50"
+                            >
+                              <Paperclip className="h-3 w-3" />
+                              <span>{att.fileName}</span>
+                              <Download className="h-3 w-3" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -337,6 +396,19 @@ export function ContractWorkspaceClient({
                       }
                       placeholder="Summarize completed work, links, and verification notes..."
                     />
+                    <div>
+                      <FieldLabel>Optional Deliverable File (PNG/JPG/PDF/ZIP/TXT, max 10MB)</FieldLabel>
+                      <input
+                        type="file"
+                        onChange={(e) =>
+                          setSubmitFiles((prev) => ({
+                            ...prev,
+                            [m.id]: e.target.files?.[0] ?? null,
+                          }))
+                        }
+                        className="text-xs text-slate-600"
+                      />
+                    </div>
                     <Button
                       size="sm"
                       onClick={() => submitDeliverable(m.id)}
@@ -520,6 +592,27 @@ export function ContractWorkspaceClient({
                     Resolution: {d.resolutionNotes}
                   </p>
                 ) : null}
+                {d.evidence.length > 0 && (
+                  <div className="mt-2 space-y-1.5 border-t border-red-200/70 pt-2">
+                    {d.evidence.map((ev) => (
+                      <div key={ev.id} className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
+                        <span>{ev.summary}</span>
+                        {ev.downloadUrl ? (
+                          <a
+                            href={ev.downloadUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded border border-blue-200 bg-white px-2 py-0.5 font-medium text-[#2563EB] hover:bg-blue-50"
+                          >
+                            <Paperclip className="h-3 w-3" />
+                            <span>{ev.fileName || "Download evidence"}</span>
+                            <Download className="h-3 w-3" />
+                          </a>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
           </div>

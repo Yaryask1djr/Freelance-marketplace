@@ -23,6 +23,7 @@ export function NewProjectFormClient({
   const [experienceLevel, setExperienceLevel] = useState("INTERMEDIATE");
   const [durationLabel, setDurationLabel] = useState("1-2 months");
   const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
+  const [briefFile, setBriefFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -36,6 +37,26 @@ export function NewProjectFormClient({
     setError(null);
     setLoading(true);
     try {
+      const attachments = [];
+      if (briefFile) {
+        const fd = new FormData();
+        fd.append("file", briefFile);
+        fd.append("scope", "project");
+        const upRes = await fetch("/api/uploads", { method: "POST", body: fd });
+        const upJson = await upRes.json();
+        if (!upJson.ok) {
+          setError(upJson.error?.message || "Attachment upload failed.");
+          setLoading(false);
+          return;
+        }
+        attachments.push({
+          fileKey: upJson.data.fileKey,
+          fileName: upJson.data.fileName,
+          mimeType: upJson.data.mimeType,
+          sizeBytes: upJson.data.sizeBytes,
+        });
+      }
+
       const res = await fetch("/api/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -54,6 +75,7 @@ export function NewProjectFormClient({
           experienceLevel,
           durationLabel,
           skillIds: selectedSkills,
+          ...(attachments.length > 0 ? { attachments } : {}),
           status,
         }),
       });
@@ -198,6 +220,15 @@ export function NewProjectFormClient({
               );
             })}
           </div>
+        </div>
+
+        <div>
+          <FieldLabel>Optional Brief Attachment (PNG/JPG/PDF/TXT/ZIP, max 10MB)</FieldLabel>
+          <input
+            type="file"
+            onChange={(e) => setBriefFile(e.target.files?.[0] ?? null)}
+            className="text-sm text-slate-600"
+          />
         </div>
 
         {error ? <p className="text-sm text-[#DC2626]">{error}</p> : null}

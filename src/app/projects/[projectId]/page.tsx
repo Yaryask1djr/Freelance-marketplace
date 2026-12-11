@@ -1,10 +1,12 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { Download, Lock, Paperclip } from "lucide-react";
 import { prisma } from "@/lib/prisma";
+import { createSignedFileUrl } from "@/lib/storage";
 import { getOptionalActor, hasRole } from "@/modules/auth/policies";
 import { getProjectDetail } from "@/modules/projects/project.service";
 import { formatBudgetRange } from "@/lib/money";
-import { formatUtcDate } from "@/lib/utils";
+import { formatUtcDate, safeJsonParse } from "@/lib/utils";
 import { Badge, Card, StatusBadge } from "@/components/ui/Card";
 import { ProjectActionsClient } from "@/components/projects/ProjectActionsClient";
 
@@ -41,6 +43,9 @@ export default async function ProjectDetailPage({
 
   const isOwner = actor?.id === project.clientId;
   const isFreelancer = actor ? hasRole(actor, "FREELANCER") : false;
+  const projectAttachments = safeJsonParse<
+    Array<{ fileKey: string; fileName: string }>
+  >(project.attachmentsJson, []);
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6 lg:px-8">
@@ -80,6 +85,40 @@ export default async function ProjectDetailPage({
                 </Badge>
               ))}
             </div>
+
+            {projectAttachments.length > 0 ? (
+              <div className="mt-5 border-t border-slate-100 pt-4">
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Brief Attachments
+                </h2>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {actor ? (
+                    projectAttachments.map((att) => (
+                      <a
+                        key={att.fileKey}
+                        href={createSignedFileUrl(att.fileKey, 600)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-xs font-medium text-[#2563EB] hover:bg-blue-100"
+                      >
+                        <Paperclip className="h-3 w-3" />
+                        <span>{att.fileName}</span>
+                        <Download className="h-3 w-3" />
+                      </a>
+                    ))
+                  ) : (
+                    <Link
+                      href="/login"
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-[#2563EB]"
+                    >
+                      <Lock className="h-3 w-3" />
+                      Sign in to download {projectAttachments.length} project attachment
+                      {projectAttachments.length === 1 ? "" : "s"}
+                    </Link>
+                  )}
+                </div>
+              </div>
+            ) : null}
           </Card>
 
           <ProjectActionsClient

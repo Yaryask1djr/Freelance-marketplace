@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { Download, Paperclip } from "lucide-react";
 import { formatMoney } from "@/lib/money";
 import { formatUtcDateTime } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
@@ -32,6 +33,12 @@ export function AdminConsoleClient({
     description: string;
     status: string;
     contractTitle: string;
+    evidence: Array<{
+      id: string;
+      summary: string;
+      fileName: string | null;
+      downloadUrl: string | null;
+    }>;
   }>;
   reports: Array<{
     id: string;
@@ -178,6 +185,30 @@ export function AdminConsoleClient({
                     <StatusBadge status={d.status} />
                   </div>
                   <p className="mt-1 text-xs text-slate-600">{d.description}</p>
+                  {d.evidence.length > 0 && (
+                    <div className="mt-2 space-y-1 border-t border-slate-100 pt-2">
+                      {d.evidence.map((ev) => (
+                        <div
+                          key={ev.id}
+                          className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700"
+                        >
+                          <span>{ev.summary}</span>
+                          {ev.downloadUrl ? (
+                            <a
+                              href={ev.downloadUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50/70 px-2 py-0.5 font-medium text-[#2563EB] hover:bg-blue-100"
+                            >
+                              <Paperclip className="h-3 w-3" />
+                              <span>{ev.fileName || "Download evidence"}</span>
+                              <Download className="h-3 w-3" />
+                            </a>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {["OPEN", "UNDER_REVIEW"].includes(d.status) && (
                     <div className="mt-3 flex flex-wrap gap-2">
                       <Button

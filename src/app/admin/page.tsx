@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
+import { createSignedFileUrl } from "@/lib/storage";
 import { getOptionalActor, hasRole } from "@/modules/auth/policies";
 import { getAdminOverviewMetrics } from "@/modules/admin/admin.service";
 import { formatMoney } from "@/lib/money";
@@ -30,7 +31,10 @@ export default async function AdminPage() {
       prisma.dispute.findMany({
         orderBy: { createdAt: "desc" },
         take: 20,
-        include: { contract: { select: { title: true } } },
+        include: {
+          contract: { select: { title: true } },
+          evidence: { orderBy: { createdAt: "asc" } },
+        },
       }),
       prisma.report.findMany({
         orderBy: { createdAt: "desc" },
@@ -102,6 +106,12 @@ export default async function AdminPage() {
           description: d.description,
           status: d.status,
           contractTitle: d.contract.title,
+          evidence: d.evidence.map((ev) => ({
+            id: ev.id,
+            summary: ev.summary,
+            fileName: ev.fileName,
+            downloadUrl: ev.fileKey ? createSignedFileUrl(ev.fileKey, 600) : null,
+          })),
         }))}
         reports={reports.map((r) => ({
           id: r.id,

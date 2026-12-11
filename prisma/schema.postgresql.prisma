@@ -1,0 +1,597 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id              String    @id @default(cuid())
+  email           String    @unique
+  name            String?
+  passwordHash    String?
+  emailVerifiedAt DateTime?
+  status          String    @default("ACTIVE")
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  roles                 UserRole[]
+  verificationTokens    VerificationToken[]
+  clientProfile         ClientProfile?
+  freelancerProfile     FreelancerProfile?
+  projects              Project[]
+  savedProjects         SavedProject[]
+  proposals             Proposal[]
+  clientContracts       Contract[]           @relation("ClientContracts")
+  freelancerContracts   Contract[]           @relation("FreelancerContracts")
+  deliverables          Deliverable[]
+  paymentsMade          Payment[]            @relation("PayerPayments")
+  paymentsReceived      Payment[]            @relation("PayeePayments")
+  ledgerAccounts        LedgerAccount[]
+  payouts               Payout[]
+  conversationMembers   ConversationMember[]
+  messages              Message[]
+  notifications         Notification[]
+  reviewsGiven          Review[]             @relation("ReviewsGiven")
+  reviewsReceived       Review[]             @relation("ReviewsReceived")
+  disputesOpened        Dispute[]            @relation("DisputesOpened")
+  disputesAssigned      Dispute[]            @relation("DisputesAssigned")
+  disputeEvidence       DisputeEvidence[]
+  reportsSubmitted      Report[]             @relation("ReportsSubmitted")
+  reportsHandled        Report[]             @relation("ReportsHandled")
+  auditLogs             AuditLog[]
+
+  @@index([status, createdAt])
+}
+
+model VerificationToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  type      String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+}
+
+model UserRole {
+  id          String   @id @default(cuid())
+  userId      String
+  role        String
+  grantedById String?
+  createdAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, role])
+  @@index([role])
+}
+
+model ClientProfile {
+  id           String   @id @default(cuid())
+  userId       String   @unique
+  displayName  String
+  organization String?
+  industry     String?
+  location     String?
+  website      String?
+  bio          String?
+  verified     Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model FreelancerProfile {
+  id                String   @id @default(cuid())
+  userId            String   @unique
+  headline          String
+  bio               String
+  hourlyRateMinor   Int      @default(0)
+  currency          String   @default("NGN")
+  experienceLevel   String   @default("INTERMEDIATE")
+  yearsExperience   Int      @default(1)
+  availability      String   @default("AVAILABLE")
+  location          String?
+  languages         String   @default("English")
+  education         String?
+  experienceSummary String?
+  verified          Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user           User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  skills         FreelancerSkill[]
+  portfolioItems PortfolioItem[]
+
+  @@index([availability, experienceLevel])
+}
+
+model Category {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  slug        String   @unique
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  skills   Skill[]
+  projects Project[]
+}
+
+model Skill {
+  id         String   @id @default(cuid())
+  name       String   @unique
+  slug       String   @unique
+  categoryId String?
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+
+  category         Category?         @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  freelancerSkills FreelancerSkill[]
+  projectSkills    ProjectSkill[]
+
+  @@index([categoryId])
+}
+
+model FreelancerSkill {
+  id                  String @id @default(cuid())
+  freelancerProfileId String
+  skillId             String
+  proficiency         String @default("INTERMEDIATE")
+
+  freelancerProfile FreelancerProfile @relation(fields: [freelancerProfileId], references: [id], onDelete: Cascade)
+  skill             Skill             @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@unique([freelancerProfileId, skillId])
+}
+
+model PortfolioItem {
+  id                  String   @id @default(cuid())
+  freelancerProfileId String
+  title               String
+  summary             String
+  projectUrl          String?
+  isPublished         Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  freelancerProfile FreelancerProfile @relation(fields: [freelancerProfileId], references: [id], onDelete: Cascade)
+  assets            PortfolioAsset[]
+
+  @@index([freelancerProfileId, isPublished])
+}
+
+model PortfolioAsset {
+  id              String   @id @default(cuid())
+  portfolioItemId String
+  fileKey         String
+  fileName        String
+  mimeType        String
+  sizeBytes       Int
+  createdAt       DateTime @default(now())
+
+  portfolioItem PortfolioItem @relation(fields: [portfolioItemId], references: [id], onDelete: Cascade)
+
+  @@index([portfolioItemId])
+}
+
+model Project {
+  id              String    @id @default(cuid())
+  clientId        String
+  categoryId      String?
+  title           String
+  description     String
+  status          String    @default("DRAFT")
+  budgetType      String    @default("FIXED")
+  currency        String    @default("NGN")
+  budgetMin       Int?
+  budgetMax       Int?
+  experienceLevel String    @default("INTERMEDIATE")
+  durationLabel   String    @default("1-3 months")
+  deadline        DateTime?
+  attachmentsJson String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  client        User           @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  category      Category?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  skills        ProjectSkill[]
+  savedBy       SavedProject[]
+  proposals     Proposal[]
+  contract      Contract?
+  conversations Conversation[]
+
+  @@index([status, createdAt])
+  @@index([clientId, status])
+  @@index([categoryId, status])
+}
+
+model ProjectSkill {
+  id        String @id @default(cuid())
+  projectId String
+  skillId   String
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  skill   Skill   @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, skillId])
+}
+
+model SavedProject {
+  id        String   @id @default(cuid())
+  userId    String
+  projectId String
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, projectId])
+}
+
+model Proposal {
+  id                     String   @id @default(cuid())
+  projectId              String
+  freelancerId           String
+  coverLetter            String
+  amountMinor            Int
+  currency               String   @default("NGN")
+  estimatedDays          Int      @default(14)
+  proposedMilestonesJson String?
+  status                 String   @default("SUBMITTED")
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  project    Project   @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  freelancer User      @relation(fields: [freelancerId], references: [id], onDelete: Restrict)
+  contract   Contract?
+
+  @@unique([projectId, freelancerId])
+  @@index([freelancerId, status])
+  @@index([projectId, status])
+}
+
+model Contract {
+  id                String    @id @default(cuid())
+  projectId         String    @unique
+  proposalId        String    @unique
+  clientId          String
+  freelancerId      String
+  title             String
+  termsSnapshotJson String
+  totalAmountMinor  Int
+  currency          String    @default("NGN")
+  status            String    @default("ACTIVE")
+  startedAt         DateTime  @default(now())
+  completedAt       DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  project       Project        @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  proposal      Proposal       @relation(fields: [proposalId], references: [id], onDelete: Restrict)
+  client        User           @relation("ClientContracts", fields: [clientId], references: [id], onDelete: Restrict)
+  freelancer    User           @relation("FreelancerContracts", fields: [freelancerId], references: [id], onDelete: Restrict)
+  milestones    Milestone[]
+  payments      Payment[]
+  ledgerEntries LedgerEntry[]
+  conversations Conversation[]
+  reviews       Review[]
+  disputes      Dispute[]
+
+  @@index([clientId, status])
+  @@index([freelancerId, status])
+}
+
+model Milestone {
+  id          String    @id @default(cuid())
+  contractId  String
+  title       String
+  description String?
+  orderIndex  Int       @default(1)
+  amountMinor Int
+  currency    String    @default("NGN")
+  dueDate     DateTime?
+  status      String    @default("PENDING")
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  contract     Contract      @relation(fields: [contractId], references: [id], onDelete: Restrict)
+  deliverables Deliverable[]
+  payments     Payment[]
+  disputes     Dispute[]
+
+  @@index([contractId, orderIndex])
+  @@index([status])
+}
+
+model Deliverable {
+  id                 String   @id @default(cuid())
+  milestoneId        String
+  submittedById      String
+  notes              String
+  attachmentKeysJson String?
+  version            Int      @default(1)
+  createdAt          DateTime @default(now())
+
+  milestone   Milestone @relation(fields: [milestoneId], references: [id], onDelete: Restrict)
+  submittedBy User      @relation(fields: [submittedById], references: [id], onDelete: Restrict)
+
+  @@index([milestoneId, version])
+}
+
+model Payment {
+  id               String   @id @default(cuid())
+  contractId       String
+  milestoneId      String?
+  payerId          String
+  payeeId          String
+  amountMinor      Int
+  platformFeeMinor Int
+  netAmountMinor   Int
+  currency         String   @default("NGN")
+  feePolicyVersion String   @default("v1")
+  provider         String   @default("mock")
+  providerRef      String   @unique
+  idempotencyKey   String   @unique
+  status           String   @default("CREATED")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  contract      Contract       @relation(fields: [contractId], references: [id], onDelete: Restrict)
+  milestone     Milestone?     @relation(fields: [milestoneId], references: [id], onDelete: Restrict)
+  payer         User           @relation("PayerPayments", fields: [payerId], references: [id], onDelete: Restrict)
+  payee         User           @relation("PayeePayments", fields: [payeeId], references: [id], onDelete: Restrict)
+  events        PaymentEvent[]
+  ledgerEntries LedgerEntry[]
+
+  @@index([contractId, status])
+  @@index([milestoneId, status])
+  @@index([payerId])
+  @@index([payeeId])
+}
+
+model PaymentEvent {
+  id              String   @id @default(cuid())
+  paymentId       String
+  provider        String
+  providerEventId String   @unique
+  eventType       String
+  payloadJson     String
+  processedAt     DateTime @default(now())
+  createdAt       DateTime @default(now())
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([paymentId, createdAt])
+}
+
+model LedgerAccount {
+  id          String   @id @default(cuid())
+  userId      String?
+  accountType String
+  currency    String   @default("NGN")
+  createdAt   DateTime @default(now())
+
+  user    User?         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  entries LedgerEntry[]
+
+  @@unique([userId, accountType, currency])
+  @@index([accountType, currency])
+}
+
+model LedgerEntry {
+  id              String   @id @default(cuid())
+  ledgerAccountId String
+  paymentId       String?
+  contractId      String?
+  direction       String
+  amountMinor     Int
+  currency        String   @default("NGN")
+  reference       String
+  description     String
+  createdAt       DateTime @default(now())
+
+  ledgerAccount LedgerAccount @relation(fields: [ledgerAccountId], references: [id], onDelete: Restrict)
+  payment       Payment?      @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  contract      Contract?     @relation(fields: [contractId], references: [id], onDelete: Restrict)
+
+  @@index([ledgerAccountId, createdAt])
+  @@index([paymentId])
+  @@index([contractId])
+  @@index([reference])
+}
+
+model Payout {
+  id          String   @id @default(cuid())
+  userId      String
+  amountMinor Int
+  currency    String   @default("NGN")
+  provider    String   @default("mock")
+  providerRef String   @unique
+  status      String   @default("REQUESTED")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, status])
+}
+
+model Conversation {
+  id         String   @id @default(cuid())
+  projectId  String?
+  contractId String?
+  title      String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  project  Project?             @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  contract Contract?            @relation(fields: [contractId], references: [id], onDelete: SetNull)
+  members  ConversationMember[]
+  messages Message[]
+
+  @@index([projectId])
+  @@index([contractId])
+}
+
+model ConversationMember {
+  id             String    @id @default(cuid())
+  conversationId String
+  userId         String
+  lastReadAt     DateTime?
+  joinedAt       DateTime  @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@index([userId])
+}
+
+model Message {
+  id             String   @id @default(cuid())
+  conversationId String
+  senderId       String
+  body           String
+  attachmentKey  String?
+  createdAt      DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User         @relation(fields: [senderId], references: [id], onDelete: Restrict)
+
+  @@index([conversationId, createdAt])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  type      String
+  title     String
+  body      String
+  linkUrl   String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+}
+
+model OutboxEvent {
+  id          String    @id @default(cuid())
+  eventType   String
+  payloadJson String
+  status      String    @default("PENDING")
+  attempts    Int       @default(0)
+  processedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([status, createdAt])
+}
+
+model Review {
+  id         String   @id @default(cuid())
+  contractId String
+  reviewerId String
+  revieweeId String
+  rating     Int
+  comment    String
+  createdAt  DateTime @default(now())
+
+  contract Contract @relation(fields: [contractId], references: [id], onDelete: Restrict)
+  reviewer User     @relation("ReviewsGiven", fields: [reviewerId], references: [id], onDelete: Restrict)
+  reviewee User     @relation("ReviewsReceived", fields: [revieweeId], references: [id], onDelete: Restrict)
+
+  @@unique([contractId, reviewerId])
+  @@index([revieweeId, createdAt])
+}
+
+model Dispute {
+  id                String    @id @default(cuid())
+  contractId        String
+  milestoneId       String?
+  openedById        String
+  assignedOfficerId String?
+  reason            String
+  description       String
+  status            String    @default("OPEN")
+  resolutionNotes   String?
+  resolvedAt        DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  contract        Contract          @relation(fields: [contractId], references: [id], onDelete: Restrict)
+  milestone       Milestone?        @relation(fields: [milestoneId], references: [id], onDelete: Restrict)
+  openedBy        User              @relation("DisputesOpened", fields: [openedById], references: [id], onDelete: Restrict)
+  assignedOfficer User?             @relation("DisputesAssigned", fields: [assignedOfficerId], references: [id], onDelete: SetNull)
+  evidence        DisputeEvidence[]
+
+  @@index([status, createdAt])
+  @@index([contractId])
+}
+
+model DisputeEvidence {
+  id            String   @id @default(cuid())
+  disputeId     String
+  submittedById String
+  summary       String
+  fileKey       String?
+  fileName      String?
+  createdAt     DateTime @default(now())
+
+  dispute     Dispute @relation(fields: [disputeId], references: [id], onDelete: Cascade)
+  submittedBy User    @relation(fields: [submittedById], references: [id], onDelete: Restrict)
+
+  @@index([disputeId, createdAt])
+}
+
+model Report {
+  id              String   @id @default(cuid())
+  reporterId      String
+  targetType      String
+  targetId        String
+  reason          String
+  details         String
+  status          String   @default("OPEN")
+  handledById     String?
+  resolutionNotes String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  reporter  User  @relation("ReportsSubmitted", fields: [reporterId], references: [id], onDelete: Restrict)
+  handledBy User? @relation("ReportsHandled", fields: [handledById], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([targetType, targetId])
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorId      String?
+  action       String
+  targetType   String
+  targetId     String
+  metadataJson String?
+  createdAt    DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([targetType, targetId])
+  @@index([actorId, createdAt])
+  @@index([createdAt])
+}
+
+model PlatformSetting {
+  key         String   @id
+  valueJson   String
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+}

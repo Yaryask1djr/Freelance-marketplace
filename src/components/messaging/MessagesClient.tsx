@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { io, Socket } from "socket.io-client";
-import { Send } from "lucide-react";
+import { Download, Paperclip, Send } from "lucide-react";
 import { formatUtcDateTime } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
 import { Badge, Card } from "@/components/ui/Card";
@@ -21,6 +21,8 @@ interface ConversationSummary {
 interface MessageItem {
   id: string;
   body: string;
+  attachmentKey?: string | null;
+  attachmentUrl?: string | null;
   createdAt: string;
   sender: { id: string; name: string | null };
 }
@@ -44,6 +46,8 @@ export function MessagesClient({
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [loadedConvId, setLoadedConvId] = useState<string | null>(null);
   const [body, setBody] = useState("");
+  const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
+  const [sendError, setSendError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [socketConnected, setSocketConnected] = useState(false);
   const socketRef = useRef<Socket | null>(null);
@@ -128,14 +132,33 @@ export function MessagesClient({
 
   async function handleSend(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedId || !body.trim()) return;
+    if (!selectedId || (!body.trim() && !attachmentFile)) return;
     setSending(true);
+    setSendError(null);
     try {
-      // Persist via HTTP endpoint first (authoritative DB write)
+      let attachmentKey: string | undefined;
+      if (attachmentFile) {
+        const fd = new FormData();
+        fd.append("file", attachmentFile);
+        fd.append("scope", "message");
+        const upRes = await fetch("/api/uploads", { method: "POST", body: fd });
+        const upJson = await upRes.json();
+        if (!upJson.ok) {
+          setSendError(upJson.error?.message || "Attachment upload failed.");
+          setSending(false);
+          return;
+        }
+        attachmentKey = upJson.data.fileKey;
+      }
+
+      // Persist via HTTP endpoint first (authoritative DB write + Redis/Socket broadcast)
       const res = await fetch(`/api/conversations/${selectedId}/messages`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ body: body.trim() }),
+        body: JSON.stringify({
+          body: body.trim() || "Attached file",
+          ...(attachmentKey ? { attachmentKey } : {}),
+        }),
       });
       const json = await res.json();
       if (json.ok) {
@@ -143,6 +166,9 @@ export function MessagesClient({
           prev.some((m) => m.id === json.data.id) ? prev : [...prev, json.data]
         );
         setBody("");
+        setAttachmentFile(null);
+      } else {
+        setSendError(json.error?.message || "Failed to send message.");
       }
     } finally {
       setSending(false);
@@ -237,6 +263,22 @@ export function MessagesClient({
                         }`}
                       >
                         <p className="whitespace-pre-wrap">{m.body}</p>
+                        {m.attachmentUrl ? (
+                          <a
+                            href={m.attachmentUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={`mt-2 inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium ${
+                              mine
+                                ? "border-white/30 bg-white/15 text-white hover:bg-white/25"
+                                : "border-blue-200 bg-white text-[#2563EB] hover:bg-blue-50"
+                            }`}
+                          >
+                            <Paperclip className="h-3 w-3" />
+                            <span>Attachment</span>
+                            <Download className="h-3 w-3" />
+                          </a>
+                        ) : null}
                       </div>
                       <span className="mt-1 text-[11px] text-slate-400">
                         {m.sender.name} • {formatUtcDateTime(m.createdAt)}
@@ -247,17 +289,35 @@ export function MessagesClient({
               )}
             </div>
 
+            {sendError ? (
+              <p className="mt-2 text-xs text-[#DC2626]">{sendError}</p>
+            ) : null}
             <form
               onSubmit={handleSend}
-              className="mt-4 flex gap-2 border-t border-slate-200 pt-3"
+              className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3"
             >
+              <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100">
+                <Paperclip className="h-3.5 w-3.5" />
+                <span className="max-w-[110px] truncate">
+                  {attachmentFile ? attachmentFile.name : "Attach"}
+                </span>
+                <input
+                  type="file"
+                  className="hidden"
+                  onChange={(e) => setAttachmentFile(e.target.files?.[0] ?? null)}
+                />
+              </label>
               <Input
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
                 placeholder="Write a message..."
                 aria-label="Message text"
+                className="flex-1"
               />
-              <Button type="submit" disabled={sending || !body.trim()}>
+              <Button
+                type="submit"
+                disabled={sending || (!body.trim() && !attachmentFile)}
+              >
                 <Send className="h-4 w-4" />
                 Send
               </Button>

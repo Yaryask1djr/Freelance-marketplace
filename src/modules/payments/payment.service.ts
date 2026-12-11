@@ -51,6 +51,24 @@ async function withUserPayoutLock<T>(
   }
 }
 
+export function isPostgresDatasource(): boolean {
+  const url = process.env.DATABASE_URL ?? "";
+  return url.startsWith("postgres://") || url.startsWith("postgresql://");
+}
+
+async function lockRowForUpdateIfPostgres(
+  tx: Prisma.TransactionClient,
+  tableName: "User" | "Payment",
+  rowId: string
+): Promise<void> {
+  if (!isPostgresDatasource()) return;
+  if (tableName === "User") {
+    await tx.$executeRaw`SELECT id FROM "User" WHERE id = ${rowId} FOR UPDATE`;
+  } else {
+    await tx.$executeRaw`SELECT id FROM "Payment" WHERE id = ${rowId} FOR UPDATE`;
+  }
+}
+
 async function getOrCreateLedgerAccount(
   tx: Prisma.TransactionClient,
   params: { userId: string | null; accountType: LedgerAccountType; currency: string }
@@ -561,6 +579,7 @@ export async function releaseEligibleMilestonePayment(
   });
 
   const updated = await prisma.$transaction(async (tx) => {
+    await lockRowForUpdateIfPostgres(tx, "Payment", payment.id);
     const claim = await tx.payment.updateMany({
       where: {
         id: payment.id,
@@ -722,6 +741,7 @@ export async function requestUserPayout(
 
   return withUserPayoutLock(actor.id, () =>
     prisma.$transaction(async (tx) => {
+      await lockRowForUpdateIfPostgres(tx, "User", actor.id);
       const balances = await computeAccountBalancesInDb(tx, actor.id, currency);
       const availableMinor = balances["USER_AVAILABLE"] ?? 0;
       if (amountMinor > availableMinor) {

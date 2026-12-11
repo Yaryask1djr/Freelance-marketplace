@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { getOptionalActor } from "@/modules/auth/policies";
 import { getContractForActor } from "@/modules/contracts/contract.service";
 import { formatMoney } from "@/lib/money";
+import { createSignedFileUrl } from "@/lib/storage";
 import { formatUtcDate, safeJsonParse } from "@/lib/utils";
 import { Badge, Card, StatusBadge } from "@/components/ui/Card";
 import { ContractWorkspaceClient } from "@/components/contracts/ContractWorkspaceClient";
@@ -105,12 +106,22 @@ export default async function ContractDetailPage({
           amountMinor: m.amountMinor,
           currency: m.currency,
           status: m.status,
-          deliverables: m.deliverables.map((d) => ({
-            id: d.id,
-            version: d.version,
-            notes: d.notes,
-            createdAt: d.createdAt.toISOString(),
-          })),
+          deliverables: m.deliverables.map((d) => {
+            const rawKeys = safeJsonParse<string[]>(d.attachmentKeysJson, []);
+            return {
+              id: d.id,
+              version: d.version,
+              notes: d.notes,
+              createdAt: d.createdAt.toISOString(),
+              attachments: rawKeys
+                .filter((k): k is string => typeof k === "string" && k.length > 0)
+                .map((fileKey) => ({
+                  fileKey,
+                  fileName: fileKey.replace(/^[a-z]+-[0-9a-f-]+/i, "attachment") === fileKey ? fileKey : fileKey,
+                  downloadUrl: createSignedFileUrl(fileKey, 600),
+                })),
+            };
+          }),
           payments: m.payments.map((p) => ({
             id: p.id,
             status: p.status,
@@ -123,6 +134,12 @@ export default async function ContractDetailPage({
           reason: d.reason,
           status: d.status,
           resolutionNotes: d.resolutionNotes,
+          evidence: d.evidence.map((ev) => ({
+            id: ev.id,
+            summary: ev.summary,
+            fileName: ev.fileName,
+            downloadUrl: ev.fileKey ? createSignedFileUrl(ev.fileKey, 600) : null,
+          })),
         }))}
         reviews={contract.reviews.map((r) => ({
           id: r.id,

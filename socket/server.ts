@@ -1,12 +1,15 @@
+import crypto from "crypto";
 import http from "http";
 import { Server } from "socket.io";
 import { decode } from "next-auth/jwt";
 import { prisma } from "../src/lib/prisma";
-import { enforceRateLimit } from "../src/lib/rate-limit";
+import { enforceRateLimitAsync } from "../src/lib/rate-limit";
+import { startRedisSubscriber } from "../src/lib/redis";
 
 const PORT = Number(process.env.SOCKET_PORT ?? "4000");
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
 const AUTH_SECRET = process.env.NEXTAUTH_SECRET ?? "";
+const INTERNAL_SECRET = process.env.SOCKET_INTERNAL_SECRET ?? "";
 
 if (process.env.NODE_ENV === "production" && AUTH_SECRET.length < 32) {
   throw new Error("NEXTAUTH_SECRET (>=32 chars) must be configured for socket service.");
@@ -28,7 +31,43 @@ function extractCookieToken(cookieHeader: string | undefined): string | null {
   return null;
 }
 
-const server = http.createServer((_req, res) => {
+const server = http.createServer((req, res) => {
+  if (req.method === "POST" && req.url === "/internal/broadcast") {
+    const provided = req.headers["x-internal-secret"];
+    if (
+      !INTERNAL_SECRET ||
+      typeof provided !== "string" ||
+      provided.length !== INTERNAL_SECRET.length ||
+      !crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(INTERNAL_SECRET))
+    ) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "Forbidden" }));
+      return;
+    }
+
+    let raw = "";
+    req.on("data", (chunk: Buffer) => {
+      if (raw.length < 65536) raw += chunk.toString("utf8");
+    });
+    req.on("end", () => {
+      try {
+        const parsed = JSON.parse(raw) as {
+          conversationId?: string;
+          message?: unknown;
+        };
+        if (parsed.conversationId && parsed.message) {
+          io.to(`conv:${parsed.conversationId}`).emit("message:new", parsed.message);
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      } catch {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false }));
+      }
+    });
+    return;
+  }
+
   res.writeHead(200, { "Content-Type": "application/json" });
   res.end(JSON.stringify({ ok: true, service: "socket" }));
 });
@@ -102,7 +141,7 @@ io.on("connection", (socket) => {
       ack?: (res: { ok: boolean; error?: string; message?: unknown }) => void
     ) => {
       try {
-        enforceRateLimit(`socket_msg:${userId}`, 30, 60_000);
+        await enforceRateLimitAsync(`socket_msg:${userId}`, 30, 60_000);
         const body = payload?.body?.trim();
         if (!payload?.conversationId || !body || body.length > 4000) {
           ack?.({ ok: false, error: "Invalid message payload" });
@@ -165,6 +204,32 @@ io.on("connection", (socket) => {
   });
 });
 
+const redisSub = startRedisSubscriber("fm:chat", (raw) => {
+  try {
+    const parsed = JSON.parse(raw) as {
+      conversationId?: string;
+      message?: unknown;
+    };
+    if (parsed.conversationId && parsed.message) {
+      io.to(`conv:${parsed.conversationId}`).emit("message:new", parsed.message);
+    }
+  } catch {
+    // Ignore malformed pub/sub payloads
+  }
+});
+
 server.listen(PORT, () => {
   console.log(`[SOCKET] Listening on port ${PORT}`);
 });
+
+function shutdown() {
+  redisSub?.close();
+  io.close(() => {
+    server.close(() => {
+      void prisma.$disconnect().finally(() => process.exit(0));
+    });
+  });
+}
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

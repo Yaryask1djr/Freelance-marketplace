@@ -1,5 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { Download, Lock, Paperclip } from "lucide-react";
+import { getOptionalActor } from "@/modules/auth/policies";
+import { createSignedFileUrl } from "@/lib/storage";
 import { getPublicFreelancerByUserId } from "@/modules/profiles/profile.service";
 import { formatMoney } from "@/lib/money";
 import { formatUtcDate, isSafeHttpUrl } from "@/lib/utils";
@@ -14,6 +17,7 @@ export default async function FreelancerPublicProfilePage({
   params: Promise<{ userId: string }>;
 }) {
   const { userId } = await params;
+  const actor = await getOptionalActor();
   let profile;
   try {
     profile = await getPublicFreelancerByUserId(userId);
@@ -125,6 +129,34 @@ export default async function FreelancerPublicProfilePage({
                   >
                     External Case Study →
                   </a>
+                ) : null}
+                {item.assets.length > 0 ? (
+                  <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-100 pt-2.5">
+                    {actor ? (
+                      item.assets.map((asset) => (
+                        <a
+                          key={asset.id}
+                          href={createSignedFileUrl(asset.fileKey, 600)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-xs font-medium text-[#2563EB] hover:bg-blue-100"
+                        >
+                          <Paperclip className="h-3 w-3" />
+                          <span>{asset.fileName}</span>
+                          <Download className="h-3 w-3" />
+                        </a>
+                      ))
+                    ) : (
+                      <Link
+                        href="/login"
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-[#2563EB]"
+                      >
+                        <Lock className="h-3 w-3" />
+                        Sign in to download {item.assets.length} attachment
+                        {item.assets.length === 1 ? "" : "s"}
+                      </Link>
+                    )}
+                  </div>
                 ) : null}
               </Card>
             ))

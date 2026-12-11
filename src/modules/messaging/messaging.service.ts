@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { AppError } from "@/lib/errors";
-import { enforceRateLimit } from "@/lib/rate-limit";
+import { enforceRateLimitAsync } from "@/lib/rate-limit";
+import { publishRedisMessage } from "@/lib/redis";
+import { createSignedFileUrl } from "@/lib/storage";
 import { SessionActor } from "@/modules/auth/policies";
 import {
   enqueueOutboxEvent,
@@ -176,7 +178,15 @@ export async function getConversationMessages(
     data: { lastReadAt: new Date() },
   });
 
-  return conversation;
+  return {
+    ...conversation,
+    messages: conversation.messages.map((m) => ({
+      ...m,
+      attachmentUrl: m.attachmentKey
+        ? createSignedFileUrl(m.attachmentKey, 600)
+        : null,
+    })),
+  };
 }
 
 export async function sendPersistedMessage(
@@ -184,7 +194,7 @@ export async function sendPersistedMessage(
   conversationId: string,
   input: z.infer<typeof sendMessageSchema>
 ) {
-  enforceRateLimit(`msg:${actor.id}`, 30, 60_000);
+  await enforceRateLimitAsync(`msg:${actor.id}`, 30, 60_000);
   const data = sendMessageSchema.parse(input);
 
   const membership = await prisma.conversationMember.findUnique({
@@ -237,5 +247,36 @@ export async function sendPersistedMessage(
   });
 
   await processPendingOutboxEvents();
-  return message;
+
+  const messageWithUrl = {
+    ...message,
+    attachmentUrl: message.attachmentKey
+      ? createSignedFileUrl(message.attachmentKey, 600)
+      : null,
+  };
+
+  // Fan out real-time message event via Redis pub/sub or internal socket bridge
+  const published = await publishRedisMessage("fm:chat", {
+    conversationId,
+    message: messageWithUrl,
+  });
+  if (!published) {
+    const socketUrl =
+      process.env.SOCKET_INTERNAL_URL ||
+      process.env.NEXT_PUBLIC_SOCKET_URL ||
+      `http://127.0.0.1:${process.env.SOCKET_PORT ?? "4000"}`;
+    const internalSecret = process.env.SOCKET_INTERNAL_SECRET;
+    if (internalSecret) {
+      fetch(`${socketUrl}/internal/broadcast`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-internal-secret": internalSecret,
+        },
+        body: JSON.stringify({ conversationId, message: messageWithUrl }),
+      }).catch(() => {});
+    }
+  }
+
+  return messageWithUrl;
 }

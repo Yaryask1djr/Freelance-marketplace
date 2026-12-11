@@ -1,4 +1,5 @@
 import { AppError } from "./errors";
+import { redisIncrWithWindow } from "./redis";
 
 interface RateLimitBucket {
   timestamps: number[];
@@ -54,6 +55,26 @@ export function enforceRateLimit(
   bucket.timestamps.push(now);
   bucket.expiresAt = now + windowMs;
   buckets.set(key, bucket);
+}
+
+export async function enforceRateLimitAsync(
+  key: string,
+  maxRequests: number,
+  windowMs: number
+): Promise<void> {
+  const count = await redisIncrWithWindow(`rl:${key}`, windowMs);
+  if (count !== null) {
+    if (count > maxRequests) {
+      throw new AppError(
+        "RATE_LIMITED",
+        "Too many requests. Please wait a moment and try again."
+      );
+    }
+    return;
+  }
+
+  // Fallback to bounded in-memory limiter when Redis is unset or unreachable
+  enforceRateLimit(key, maxRequests, windowMs);
 }
 
 export function clearRateLimitBuckets() {

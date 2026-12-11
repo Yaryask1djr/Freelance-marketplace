@@ -40,7 +40,12 @@ async function loadAuthorizedContract(actor: SessionActor, contractId: string) {
         },
       },
       reviews: true,
-      disputes: { orderBy: { createdAt: "desc" } },
+      disputes: {
+        orderBy: { createdAt: "desc" },
+        include: {
+          evidence: { orderBy: { createdAt: "asc" } },
+        },
+      },
       conversations: { select: { id: true } },
     },
   });

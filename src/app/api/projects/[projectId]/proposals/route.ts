@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { apiErrorResponse, apiSuccess } from "@/lib/errors";
-import { enforceRateLimit } from "@/lib/rate-limit";
+import { enforceRateLimitAsync } from "@/lib/rate-limit";
 import { requireAuthActor } from "@/modules/auth/policies";
 import {
   listProjectProposals,
@@ -27,7 +27,7 @@ export async function POST(
 ) {
   try {
     const actor = await requireAuthActor();
-    enforceRateLimit(`proposal:${actor.id}`, 15, 60_000);
+    await enforceRateLimitAsync(`proposal:${actor.id}`, 15, 60_000);
     const { projectId } = await context.params;
     const body = await req.json();
     const proposal = await submitProposal(actor, projectId, body);

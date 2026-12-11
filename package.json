@@ -12,10 +12,13 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "db:generate": "prisma generate",
+    "db:generate:pg": "prisma generate --schema prisma/schema.postgresql.prisma",
     "db:migrate": "prisma migrate dev",
+    "db:migrate:deploy:pg": "prisma migrate deploy --schema prisma/schema.postgresql.prisma",
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
-    "db:reset": "prisma migrate reset --force"
+    "db:reset": "prisma migrate reset --force",
+    "worker:outbox": "tsx scripts/outbox-worker.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.10.0",

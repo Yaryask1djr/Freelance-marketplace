@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { Download, Paperclip } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Badge, Card } from "@/components/ui/Card";
 import { FieldLabel, Input, Textarea } from "@/components/ui/FormControls";
@@ -12,7 +13,7 @@ interface PortfolioItemView {
   summary: string;
   projectUrl: string | null;
   isPublished: boolean;
-  assets: Array<{ id: string; fileName: string }>;
+  assets: Array<{ id: string; fileName: string; downloadUrl: string }>;
 }
 
 export function PortfolioManagerClient({ items }: { items: PortfolioItemView[] }) {
@@ -142,9 +143,21 @@ export function PortfolioManagerClient({ items }: { items: PortfolioItemView[] }
               </div>
               <p className="mt-1 text-sm text-slate-600">{item.summary}</p>
               {item.assets.length > 0 && (
-                <p className="mt-1 text-xs text-slate-500">
-                  Attachments: {item.assets.map((a) => a.fileName).join(", ")}
-                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {item.assets.map((a) => (
+                    <a
+                      key={a.id}
+                      href={a.downloadUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-xs font-medium text-[#2563EB] hover:bg-blue-100"
+                    >
+                      <Paperclip className="h-3 w-3" />
+                      <span>{a.fileName}</span>
+                      <Download className="h-3 w-3" />
+                    </a>
+                  ))}
+                </div>
               )}
             </div>
             <Button

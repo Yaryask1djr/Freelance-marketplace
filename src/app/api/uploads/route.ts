@@ -1,13 +1,13 @@
 import { NextRequest } from "next/server";
 import { AppError, apiErrorResponse, apiSuccess } from "@/lib/errors";
-import { enforceRateLimit } from "@/lib/rate-limit";
+import { enforceRateLimitAsync } from "@/lib/rate-limit";
 import { createSignedFileUrl, saveValidatedUpload } from "@/lib/storage";
 import { requireAuthActor } from "@/modules/auth/policies";
 
 export async function POST(req: NextRequest) {
   try {
     const actor = await requireAuthActor();
-    enforceRateLimit(`upload:${actor.id}`, 20, 60_000);
+    await enforceRateLimitAsync(`upload:${actor.id}`, 20, 60_000);
 
     const formData = await req.formData();
     const file = formData.get("file");
