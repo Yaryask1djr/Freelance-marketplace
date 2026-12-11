@@ -26,6 +26,10 @@ import {
   openDispute,
   resolveDisputeAsOfficer,
 } from "@/modules/disputes/dispute.service";
+import {
+  enqueueOutboxEvent,
+  processPendingOutboxEvents,
+} from "@/modules/notifications/outbox.service";
 import { updateUserByAdmin } from "@/modules/admin/admin.service";
 
 async function cleanDb() {
@@ -313,5 +317,179 @@ describe("Audit remediation: security, concurrency, and financial integrity", ()
       .filter((e) => e.direction === "CREDIT")
       .reduce((s, e) => s + e.amountMinor, 0);
     expect(debits).toBe(credits);
+  });
+
+  it("blocks cross-contract dispute IDOR, duplicate milestone webhook credit, multi-currency payout mixing, and concurrent outbox duplication", async () => {
+    // 1. Register an unrelated participant with their own contract & milestone
+    const otherClientReg = await registerUser({
+      name: "Other Client",
+      email: "other-client-idor@example.com",
+      password: "Password123!",
+      roles: ["CLIENT"],
+    });
+    const otherClient: SessionActor = {
+      id: otherClientReg.id,
+      email: otherClientReg.email,
+      name: otherClientReg.name,
+      roles: ["CLIENT"],
+      status: "ACTIVE",
+    };
+
+    const projA = await createProject(clientActor, {
+      title: "Contract A USD Isolation",
+      description: "USD project validating currency isolation and duplicate payment protection.",
+      budgetType: "FIXED",
+      currency: "USD",
+      budgetMin: 10_000,
+      budgetMax: 10_000,
+      experienceLevel: "EXPERT",
+      durationLabel: "1 week",
+      status: "PUBLISHED",
+    });
+    const propA = await submitProposal(freelancerActor, projA.id, {
+      coverLetter: "Delivering USD isolated contract safely and thoroughly.",
+      amountMinor: 10_000,
+      currency: "USD",
+      estimatedDays: 7,
+    });
+    const contractA = await acceptProposalAtomically(clientActor, propA.id);
+    const msA = contractA.milestones[0]!;
+
+    const projB = await createProject(otherClient, {
+      title: "Contract B Target Milestone",
+      description: "Separate contract whose milestone must not be disputable from Contract A.",
+      budgetType: "FIXED",
+      currency: "NGN",
+      budgetMin: 50_000,
+      budgetMax: 50_000,
+      experienceLevel: "INTERMEDIATE",
+      durationLabel: "1 week",
+      status: "PUBLISHED",
+    });
+    const propB = await submitProposal(freelancerActor, projB.id, {
+      coverLetter: "Proposal for separate target contract B milestone.",
+      amountMinor: 50_000,
+      currency: "NGN",
+      estimatedDays: 7,
+    });
+    const contractB = await acceptProposalAtomically(otherClient, propB.id);
+    const foreignMilestoneId = contractB.milestones[0]!.id;
+
+    // Cross-contract IDOR: clientActor cannot dispute contractB's milestone via contractA
+    await expect(
+      openDispute(clientActor, {
+        contractId: contractA.id,
+        milestoneId: foreignMilestoneId,
+        reason: "Attempt cross-contract milestone dispute",
+        description: "Attempting to freeze another contract milestone via foreign ID.",
+      })
+    ).rejects.toThrow(/different contract/i);
+
+    const untouchedForeign = await prisma.milestone.findUniqueOrThrow({
+      where: { id: foreignMilestoneId },
+    });
+    expect(untouchedForeign.status).toBe("PENDING");
+
+    // 2. Multi-payment / duplicate webhook protection for the same milestone
+    const checkout1 = await createMilestoneCheckout(clientActor, {
+      milestoneId: msA.id,
+      idempotencyKey: "usd_idem_1",
+    });
+    // Subsequent checkout call without idempotencyKey reuses the pending session rather than creating a second Payment
+    const checkoutReused = await createMilestoneCheckout(clientActor, {
+      milestoneId: msA.id,
+    });
+    expect(checkoutReused.payment.id).toBe(checkout1.payment.id);
+
+    // Even if a competing pre-existing Payment row existed at DB level, duplicate payment.succeeded must be blocked
+    const roguePayment = await prisma.payment.create({
+      data: {
+        contractId: contractA.id,
+        milestoneId: msA.id,
+        payerId: clientActor.id,
+        payeeId: freelancerActor.id,
+        amountMinor: 10_000,
+        platformFeeMinor: 1_000,
+        netAmountMinor: 9_000,
+        currency: "USD",
+        feePolicyVersion: "v1-10pct",
+        provider: "mock",
+        providerRef: "mock_pay_rogue_dup",
+        idempotencyKey: "rogue_dup_idem_key",
+        status: "PENDING_PROVIDER_CONFIRMATION",
+      },
+    });
+
+    const whPrimary = JSON.stringify({
+      eventId: "evt_usd_primary",
+      eventType: "payment.succeeded",
+      providerRef: checkout1.payment.providerRef,
+      amountMinor: 10_000,
+      currency: "USD",
+    });
+    await processPaymentWebhook(whPrimary, signMockWebhookPayload(whPrimary));
+
+    const whDuplicatePay = JSON.stringify({
+      eventId: "evt_usd_duplicate_payment",
+      eventType: "payment.succeeded",
+      providerRef: roguePayment.providerRef,
+      amountMinor: 10_000,
+      currency: "USD",
+    });
+    await processPaymentWebhook(
+      whDuplicatePay,
+      signMockWebhookPayload(whDuplicatePay)
+    );
+
+    const updatedRogue = await prisma.payment.findUniqueOrThrow({
+      where: { id: roguePayment.id },
+    });
+    expect(updatedRogue.status).toBe("REVERSED");
+
+    const usdPending = await getUserFinancialSummary(freelancerActor.id, "USD");
+    expect(usdPending.pendingBalanceMinor).toBe(9_000);
+
+    // 3. Multi-currency balance isolation: USD earnings must not credit NGN available balance
+    await startMilestoneWork(freelancerActor, msA.id);
+    await submitMilestoneDeliverable(freelancerActor, msA.id, {
+      notes: "Completed USD deliverable ready for approval.",
+    });
+    await reviewSubmittedMilestone(clientActor, msA.id, { decision: "APPROVE" });
+    await releaseEligibleMilestonePayment(clientActor, checkout1.payment.id);
+
+    const usdSummary = await getUserFinancialSummary(freelancerActor.id, "USD");
+    const ngnSummary = await getUserFinancialSummary(freelancerActor.id, "NGN");
+    expect(usdSummary.availableBalanceMinor).toBe(9_000);
+    // Freelancer's previous NGN balance was 20,000 before USD contract (unchanged)
+    expect(ngnSummary.availableBalanceMinor).toBe(20_000);
+
+    // Attempting NGN payout larger than NGN balance (20,000) fails even though USD (9,000) exists
+    await expect(
+      requestUserPayout(freelancerActor, 25_000, "NGN")
+    ).rejects.toThrow(/exceeds your available balance/i);
+
+    const usdPayout = await requestUserPayout(freelancerActor, 5_000, "USD");
+    expect(usdPayout.currency).toBe("USD");
+    expect(
+      (await getUserFinancialSummary(freelancerActor.id, "USD")).availableBalanceMinor
+    ).toBe(4_000);
+
+    // 4. Concurrent outbox processing claims events atomically (only 1 notification emitted)
+    await prisma.notification.deleteMany({ where: { userId: otherClient.id } });
+    await enqueueOutboxEvent(prisma, "CONCURRENT_OUTBOX_TEST", {
+      userId: otherClient.id,
+      notificationType: "SYSTEM",
+      title: "Atomic Outbox Claim Check",
+      body: "Must be delivered exactly once.",
+    });
+    await Promise.all([
+      processPendingOutboxEvents(),
+      processPendingOutboxEvents(),
+      processPendingOutboxEvents(),
+    ]);
+    const deliveredCount = await prisma.notification.count({
+      where: { userId: otherClient.id, title: "Atomic Outbox Claim Check" },
+    });
+    expect(deliveredCount).toBe(1);
   });
 });

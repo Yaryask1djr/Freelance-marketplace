@@ -43,6 +43,12 @@ export async function processPendingOutboxEvents(limit: number = 25): Promise<nu
 
   let processedCount = 0;
   for (const event of pending) {
+    const claim = await prisma.outboxEvent.updateMany({
+      where: { id: event.id, status: "PENDING" },
+      data: { status: "PROCESSING" },
+    });
+    if (claim.count !== 1) continue;
+
     try {
       const payload = safeJsonParse<NotificationOutboxPayload>(event.payloadJson, {
         userId: "",
@@ -71,7 +77,7 @@ export async function processPendingOutboxEvents(limit: number = 25): Promise<nu
         });
       }
 
-      await prisma.outboxEvent.update({
+      await prisma.outboxEvent.updateMany({
         where: { id: event.id },
         data: {
           status: "PROCESSED",
@@ -81,7 +87,7 @@ export async function processPendingOutboxEvents(limit: number = 25): Promise<nu
       });
       processedCount += 1;
     } catch {
-      await prisma.outboxEvent.update({
+      await prisma.outboxEvent.updateMany({
         where: { id: event.id },
         data: {
           status: event.attempts + 1 >= 5 ? "FAILED" : "PENDING",

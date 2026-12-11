@@ -18,7 +18,7 @@ const ALLOWED_EXTENSIONS: Record<string, string[]> = {
 
 function getStorageDir(): string {
   const configured = process.env.STORAGE_LOCAL_DIR ?? "./storage/uploads";
-  return path.resolve(process.cwd(), configured);
+  return path.resolve(/*turbopackIgnore: true*/ process.cwd(), configured);
 }
 
 function getSigningSecret(): string {

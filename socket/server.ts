@@ -59,8 +59,16 @@ io.use(async (socket, next) => {
       return next(new Error("Unauthorized socket user"));
     }
 
-    socket.data.userId = decoded.id as string;
-    socket.data.userName = (decoded.name as string | undefined) ?? "User";
+    const user = await prisma.user.findUnique({
+      where: { id: decoded.id as string },
+      select: { id: true, status: true, name: true },
+    });
+    if (!user || user.status === "SUSPENDED") {
+      return next(new Error("Unauthorized or suspended socket user"));
+    }
+
+    socket.data.userId = user.id;
+    socket.data.userName = user.name ?? (decoded.name as string | undefined) ?? "User";
     return next();
   } catch {
     return next(new Error("Socket authentication failed"));
@@ -72,15 +80,19 @@ io.on("connection", (socket) => {
   socket.join(`user:${userId}`);
 
   socket.on("conversation:join", async (conversationId: string) => {
-    if (!conversationId) return;
-    const member = await prisma.conversationMember.findUnique({
-      where: { conversationId_userId: { conversationId, userId } },
-    });
-    if (!member) {
-      socket.emit("error", { message: "Forbidden conversation room" });
-      return;
+    try {
+      if (!conversationId) return;
+      const member = await prisma.conversationMember.findUnique({
+        where: { conversationId_userId: { conversationId, userId } },
+      });
+      if (!member) {
+        socket.emit("error", { message: "Forbidden conversation room" });
+        return;
+      }
+      socket.join(`conv:${conversationId}`);
+    } catch {
+      socket.emit("error", { message: "Failed to join conversation" });
     }
-    socket.join(`conv:${conversationId}`);
   });
 
   socket.on(

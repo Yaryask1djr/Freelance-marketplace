@@ -45,6 +45,24 @@ export async function openDispute(
   }
 
   const dispute = await prisma.$transaction(async (tx) => {
+    if (data.milestoneId) {
+      const milestone = await tx.milestone.findUnique({
+        where: { id: data.milestoneId },
+      });
+      if (!milestone) {
+        throw new AppError("NOT_FOUND", "Milestone not found.");
+      }
+      if (milestone.contractId !== contract.id) {
+        throw new AppError(
+          "FORBIDDEN",
+          "Cannot dispute a milestone belonging to a different contract."
+        );
+      }
+      if (milestone.status === "CANCELLED") {
+        throw new AppError("CONFLICT", "Cancelled milestones cannot be disputed.");
+      }
+    }
+
     const created = await tx.dispute.create({
       data: {
         contractId: data.contractId,
@@ -144,6 +162,9 @@ export async function resolveDisputeAsOfficer(
     include: { contract: true },
   });
   if (!dispute) throw new AppError("NOT_FOUND", "Dispute not found.");
+  if (!["OPEN", "UNDER_REVIEW"].includes(dispute.status)) {
+    throw new AppError("CONFLICT", "This dispute has already been resolved.");
+  }
 
   const isResolved = [
     "RESOLVED_CLIENT",
@@ -175,21 +196,74 @@ export async function resolveDisputeAsOfficer(
           where: { milestoneId: dispute.milestoneId, status: "DISPUTED" },
           data: { status: "ELIGIBLE_FOR_RELEASE" },
         });
-      } else if (dispute.milestoneId && data.status === "RESOLVED_CLIENT") {
-        await tx.milestone.update({
-          where: { id: dispute.milestoneId },
-          data: { status: "CANCELLED" },
+      } else if (data.status === "RESOLVED_CLIENT") {
+        if (dispute.milestoneId) {
+          await tx.milestone.update({
+            where: { id: dispute.milestoneId },
+            data: { status: "CANCELLED" },
+          });
+          const disputedPayments = await tx.payment.findMany({
+            where: { milestoneId: dispute.milestoneId, status: "DISPUTED" },
+          });
+          for (const pay of disputedPayments) {
+            await tx.payment.update({
+              where: { id: pay.id },
+              data: { status: "REFUNDED" },
+            });
+            await postRefundLedgerReversal(tx, pay);
+          }
+        } else {
+          // Contract-level client resolution: cancel unreleased milestones and refund held payments
+          await tx.milestone.updateMany({
+            where: {
+              contractId: dispute.contractId,
+              status: { in: ["PENDING", "FUNDED", "IN_PROGRESS", "SUBMITTED", "REVISION_REQUESTED", "DISPUTED"] },
+            },
+            data: { status: "CANCELLED" },
+          });
+          const heldPayments = await tx.payment.findMany({
+            where: {
+              contractId: dispute.contractId,
+              status: { in: ["FUNDS_RECORDED", "ELIGIBLE_FOR_RELEASE", "DISPUTED"] },
+            },
+          });
+          for (const pay of heldPayments) {
+            await tx.payment.update({
+              where: { id: pay.id },
+              data: { status: "REFUNDED" },
+            });
+            await postRefundLedgerReversal(tx, pay);
+          }
+        }
+      } else if (
+        dispute.milestoneId &&
+        (data.status === "CLOSED" || data.status === "RESOLVED_SPLIT")
+      ) {
+        const hasDeliverable = await tx.deliverable.findFirst({
+          where: { milestoneId: dispute.milestoneId },
+          select: { id: true },
         });
-        const disputedPayments = await tx.payment.findMany({
+        const fundedPayment = await tx.payment.findFirst({
           where: { milestoneId: dispute.milestoneId, status: "DISPUTED" },
         });
-        for (const pay of disputedPayments) {
+        if (fundedPayment) {
           await tx.payment.update({
-            where: { id: pay.id },
-            data: { status: "REFUNDED" },
+            where: { id: fundedPayment.id },
+            data: { status: hasDeliverable ? "ELIGIBLE_FOR_RELEASE" : "FUNDS_RECORDED" },
           });
-          await postRefundLedgerReversal(tx, pay);
         }
+        await tx.milestone.update({
+          where: { id: dispute.milestoneId },
+          data: {
+            status: hasDeliverable
+              ? data.status === "RESOLVED_SPLIT"
+                ? "APPROVED"
+                : "SUBMITTED"
+              : fundedPayment
+              ? "FUNDED"
+              : "PENDING",
+          },
+        });
       }
 
       const milestones = await tx.milestone.findMany({

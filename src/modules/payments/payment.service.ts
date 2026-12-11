@@ -3,7 +3,13 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { AppError } from "@/lib/errors";
-import { FEE_POLICY_VERSION, LedgerAccountType } from "@/lib/constants";
+import {
+  DEFAULT_CURRENCY,
+  FEE_POLICY_VERSION,
+  LedgerAccountType,
+  SUPPORTED_CURRENCIES,
+  SupportedCurrency,
+} from "@/lib/constants";
 import { calculateFeeBreakdown } from "@/lib/money";
 import { SessionActor, hasRole } from "@/modules/auth/policies";
 import { writeAuditLog } from "@/modules/audit/audit.service";
@@ -239,6 +245,24 @@ export async function createMilestoneCheckout(
     );
   }
 
+  // Reuse an active pending checkout session rather than spawning competing Payment rows
+  const existingPending = await prisma.payment.findFirst({
+    where: {
+      milestoneId: milestone.id,
+      payerId: actor.id,
+      status: "PENDING_PROVIDER_CONFIRMATION",
+    },
+    orderBy: { createdAt: "desc" },
+  });
+  if (existingPending) {
+    return {
+      payment: existingPending,
+      checkoutUrl: `/payments/mock-checkout?paymentId=${encodeURIComponent(
+        existingPending.id
+      )}&ref=${encodeURIComponent(existingPending.providerRef)}`,
+    };
+  }
+
   const { platformFeeMinor, netMinor } = calculateFeeBreakdown(milestone.amountMinor);
   const provider = getPaymentProvider();
 
@@ -347,6 +371,45 @@ export async function processPaymentWebhook(
         )
       ) {
         return;
+      }
+
+      if (payment.milestoneId) {
+        const priorMilestoneFunding = await tx.payment.findFirst({
+          where: {
+            milestoneId: payment.milestoneId,
+            id: { not: payment.id },
+            status: {
+              in: [
+                "FUNDS_RECORDED",
+                "ELIGIBLE_FOR_RELEASE",
+                "TRANSFER_PENDING",
+                "TRANSFERRED",
+                "SUCCEEDED",
+              ],
+            },
+          },
+          select: { id: true },
+        });
+        if (priorMilestoneFunding) {
+          await tx.payment.updateMany({
+            where: {
+              id: payment.id,
+              status: { in: ["CREATED", "PENDING_PROVIDER_CONFIRMATION"] },
+            },
+            data: { status: "REVERSED" },
+          });
+          await writeAuditLog(tx, {
+            actorId: null,
+            action: "DUPLICATE_PAYMENT_BLOCKED",
+            targetType: "Payment",
+            targetId: payment.id,
+            metadata: {
+              milestoneId: payment.milestoneId,
+              existingPaymentId: priorMilestoneFunding.id,
+            },
+          });
+          return;
+        }
       }
 
       const nextPaymentStatus =
@@ -587,10 +650,11 @@ export async function releaseEligibleMilestonePayment(
 
 async function computeAccountBalancesInDb(
   db: Prisma.TransactionClient | typeof prisma,
-  userId: string
+  userId: string,
+  currency: SupportedCurrency = DEFAULT_CURRENCY
 ): Promise<Record<string, number>> {
   const accounts = await db.ledgerAccount.findMany({
-    where: { userId },
+    where: { userId, currency },
     select: { id: true, accountType: true },
   });
   if (accounts.length === 0) return {};
@@ -613,9 +677,12 @@ async function computeAccountBalancesInDb(
   return balances;
 }
 
-export async function getUserFinancialSummary(userId: string) {
+export async function getUserFinancialSummary(
+  userId: string,
+  currency: SupportedCurrency = DEFAULT_CURRENCY
+) {
   const [balances, payments, payouts] = await Promise.all([
-    computeAccountBalancesInDb(prisma, userId),
+    computeAccountBalancesInDb(prisma, userId, currency),
     prisma.payment.findMany({
       where: { OR: [{ payerId: userId }, { payeeId: userId }] },
       orderBy: { createdAt: "desc" },
@@ -633,6 +700,7 @@ export async function getUserFinancialSummary(userId: string) {
   ]);
 
   return {
+    currency,
     availableBalanceMinor: balances["USER_AVAILABLE"] ?? 0,
     pendingBalanceMinor: balances["USER_PENDING"] ?? 0,
     payments,
@@ -640,14 +708,21 @@ export async function getUserFinancialSummary(userId: string) {
   };
 }
 
-export async function requestUserPayout(actor: SessionActor, amountMinor: number) {
+export async function requestUserPayout(
+  actor: SessionActor,
+  amountMinor: number,
+  currency: SupportedCurrency = DEFAULT_CURRENCY
+) {
   if (!Number.isInteger(amountMinor) || amountMinor <= 0) {
     throw new AppError("VALIDATION_ERROR", "Payout amount must be a positive integer.");
+  }
+  if (!SUPPORTED_CURRENCIES.includes(currency)) {
+    throw new AppError("VALIDATION_ERROR", "Unsupported payout currency.");
   }
 
   return withUserPayoutLock(actor.id, () =>
     prisma.$transaction(async (tx) => {
-      const balances = await computeAccountBalancesInDb(tx, actor.id);
+      const balances = await computeAccountBalancesInDb(tx, actor.id, currency);
       const availableMinor = balances["USER_AVAILABLE"] ?? 0;
       if (amountMinor > availableMinor) {
         throw new AppError(
@@ -659,19 +734,19 @@ export async function requestUserPayout(actor: SessionActor, amountMinor: number
       const availableAcct = await getOrCreateLedgerAccount(tx, {
         userId: actor.id,
         accountType: "USER_AVAILABLE",
-        currency: "NGN",
+        currency,
       });
       const clearingAcct = await getOrCreateLedgerAccount(tx, {
         userId: null,
         accountType: "PROVIDER_CLEARING",
-        currency: "NGN",
+        currency,
       });
 
       const payout = await tx.payout.create({
         data: {
           userId: actor.id,
           amountMinor,
-          currency: "NGN",
+          currency,
           provider: process.env.PAYMENT_MODE ?? "mock",
           providerRef: `mock_payout_${crypto.randomUUID()}`,
           status: "PAID",
@@ -682,7 +757,7 @@ export async function requestUserPayout(actor: SessionActor, amountMinor: number
         debitAccountId: availableAcct.id,
         creditAccountId: clearingAcct.id,
         amountMinor,
-        currency: "NGN",
+        currency,
         reference: `PAYOUT-${payout.id}`,
         description: `Simulated payout withdrawal ${payout.providerRef}`,
       });
@@ -692,7 +767,7 @@ export async function requestUserPayout(actor: SessionActor, amountMinor: number
         action: "PAYOUT_REQUESTED",
         targetType: "Payout",
         targetId: payout.id,
-        metadata: { amountMinor },
+        metadata: { amountMinor, currency },
       });
 
       return payout;

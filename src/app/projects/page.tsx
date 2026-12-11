@@ -15,7 +15,16 @@ export default async function ProjectsDirectoryPage({
   searchParams: Promise<Record<string, string | undefined>>;
 }) {
   const sp = await searchParams;
-  const page = Number(sp.page ?? "1") || 1;
+  const page = Math.max(1, Number(sp.page ?? "1") || 1);
+
+  function buildPageHref(nextPage: number): string {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(sp)) {
+      if (k !== "page" && v) params.set(k, v);
+    }
+    params.set("page", String(nextPage));
+    return `/projects?${params.toString()}`;
+  }
 
   const [result, categories, skills] = await Promise.all([
     listPublicProjects({
@@ -165,14 +174,14 @@ export default async function ProjectsDirectoryPage({
               </p>
               <div className="flex gap-2">
                 {result.page > 1 && (
-                  <Link href={`/projects?page=${result.page - 1}`}>
+                  <Link href={buildPageHref(result.page - 1)}>
                     <Button variant="outline" size="sm">
                       Previous
                     </Button>
                   </Link>
                 )}
                 {result.page < result.totalPages && (
-                  <Link href={`/projects?page=${result.page + 1}`}>
+                  <Link href={buildPageHref(result.page + 1)}>
                     <Button variant="outline" size="sm">
                       Next
                     </Button>
