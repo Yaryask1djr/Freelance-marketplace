@@ -34,37 +34,59 @@ export function Navbar() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
-      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center gap-8">
+      <div className="mx-auto flex h-[74px] max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:grid lg:grid-cols-[1fr_auto_1fr] lg:px-8">
+        <div className="flex items-center lg:justify-self-start">
           <Link
             href="/"
-            className="flex items-center gap-2 text-lg font-bold tracking-tight text-[#172554]"
+            aria-label="FreelanceMarket home"
+            className="group inline-flex flex-col items-center gap-1 rounded-xl px-1 py-0.5 transition-opacity"
           >
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#172554] text-sm font-bold text-white">
-              FM
+            <span className="relative flex h-8 w-full items-center justify-center gap-1.5 overflow-hidden rounded-xl bg-gradient-to-br from-[#0F172A] via-[#1D4ED8] to-[#0EA5E9] px-3 shadow-[0_6px_18px_-4px_rgba(37,99,235,0.6),0_0_12px_rgba(56,189,248,0.28)] ring-1 ring-white/30 transition-all duration-200 group-hover:-translate-y-0.5 group-hover:shadow-[0_10px_22px_-4px_rgba(37,99,235,0.75)]">
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-1 top-0.5 h-2.5 rounded-t-lg bg-gradient-to-b from-white/30 to-transparent"
+              />
+              <span className="relative text-[15px] font-black leading-none tracking-[0.22em] text-white drop-shadow-[0_1px_2px_rgba(15,23,42,0.55)]">
+                FM
+              </span>
+              <span
+                aria-hidden="true"
+                className="relative h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.95)] ring-1 ring-emerald-200/70"
+              />
             </span>
-            <span>FreelanceMarket</span>
+            <span className="text-[11px] font-extrabold leading-none tracking-[0.06em] text-[#172554]">
+              Freelance
+              <span className="bg-gradient-to-r from-[#2563EB] to-[#0284C7] bg-clip-text text-transparent">
+                Market
+              </span>
+            </span>
           </Link>
+        </div>
 
-          <nav className="hidden items-center gap-5 md:flex" aria-label="Main navigation">
-            {publicLinks.map((item) => (
+        <nav
+          className="hidden items-center gap-1.5 rounded-xl border border-blue-200/80 bg-blue-50/75 p-1 shadow-2xs md:flex lg:justify-self-center"
+          aria-label="Main navigation"
+        >
+          {publicLinks.map((item) => {
+            const active = pathname.startsWith(item.href);
+            return (
               <Link
                 key={item.href}
                 href={item.href}
                 className={cn(
-                  "text-sm font-medium transition-colors",
-                  pathname.startsWith(item.href)
-                    ? "text-[#2563EB]"
-                    : "text-slate-600 hover:text-[#172554]"
+                  "whitespace-nowrap rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all",
+                  active
+                    ? "bg-[#2563EB] font-semibold text-white shadow-xs"
+                    : "bg-white/85 text-[#172554] ring-1 ring-slate-200/80 hover:bg-white hover:text-[#2563EB] hover:ring-blue-300"
                 )}
               >
                 {item.label}
               </Link>
-            ))}
-          </nav>
-        </div>
+            );
+          })}
+        </nav>
 
-        <div className="hidden items-center gap-3 md:flex">
+        <div className="hidden items-center gap-2.5 md:flex lg:justify-self-end">
           {session?.user ? (
             <>
               {isClient && (

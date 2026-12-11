@@ -111,6 +111,16 @@ async function main() {
     name: "Chidi Nwosu",
     roles: ["CLIENT", "FREELANCER"],
   });
+  const dataFreelancerUser = await upsertUser({
+    email: "data.freelancer@marketplace.test",
+    name: "Zainab Bello",
+    roles: ["FREELANCER"],
+  });
+  const docsFreelancerUser = await upsertUser({
+    email: "docs.freelancer@marketplace.test",
+    name: "Kelechi Osei",
+    roles: ["FREELANCER"],
+  });
   const supportUser = await upsertUser({
     email: "support@marketplace.test",
     name: "Ngozi Eze",
@@ -189,6 +199,42 @@ async function main() {
     },
   });
 
+  const dataFreelancerProfile = await prisma.freelancerProfile.upsert({
+    where: { userId: dataFreelancerUser.id },
+    update: {},
+    create: {
+      userId: dataFreelancerUser.id,
+      headline: "Data & Analytics Engineer (SQL, PostgreSQL, BI Dashboards)",
+      bio: "Transforming operational and financial datasets into reliable SQL data models, cohort reports, and executive KPI dashboards.",
+      hourlyRateMinor: 3000000,
+      currency: "NGN",
+      experienceLevel: "EXPERT",
+      yearsExperience: 6,
+      availability: "AVAILABLE",
+      location: "Kano, Nigeria",
+      languages: "English, Hausa",
+      verified: true,
+    },
+  });
+
+  const docsFreelancerProfile = await prisma.freelancerProfile.upsert({
+    where: { userId: docsFreelancerUser.id },
+    update: {},
+    create: {
+      userId: docsFreelancerUser.id,
+      headline: "Senior Technical Writer & API Documentation Lead",
+      bio: "Authoring developer-ready OpenAPI specs, webhook security guides, SDK tutorials, and enterprise onboarding manuals.",
+      hourlyRateMinor: 2200000,
+      currency: "NGN",
+      experienceLevel: "EXPERT",
+      yearsExperience: 7,
+      availability: "AVAILABLE",
+      location: "Port Harcourt, Nigeria",
+      languages: "English",
+      verified: true,
+    },
+  });
+
   for (const slug of ["nextjs", "typescript", "postgresql", "prisma", "nodejs"]) {
     const skillId = skills[slug];
     if (skillId) {
@@ -222,6 +268,46 @@ async function main() {
         update: {},
         create: {
           freelancerProfileId: dualFreelancerProfile.id,
+          skillId,
+          proficiency: "EXPERT",
+        },
+      });
+    }
+  }
+
+  for (const slug of ["sql-analytics", "postgresql", "typescript"]) {
+    const skillId = skills[slug];
+    if (skillId) {
+      await prisma.freelancerSkill.upsert({
+        where: {
+          freelancerProfileId_skillId: {
+            freelancerProfileId: dataFreelancerProfile.id,
+            skillId,
+          },
+        },
+        update: {},
+        create: {
+          freelancerProfileId: dataFreelancerProfile.id,
+          skillId,
+          proficiency: "EXPERT",
+        },
+      });
+    }
+  }
+
+  for (const slug of ["api-documentation", "nextjs", "nodejs"]) {
+    const skillId = skills[slug];
+    if (skillId) {
+      await prisma.freelancerSkill.upsert({
+        where: {
+          freelancerProfileId_skillId: {
+            freelancerProfileId: docsFreelancerProfile.id,
+            skillId,
+          },
+        },
+        update: {},
+        create: {
+          freelancerProfileId: docsFreelancerProfile.id,
           skillId,
           proficiency: "EXPERT",
         },
@@ -473,6 +559,36 @@ async function main() {
         targetType: "System",
         targetId: "seed",
         metadataJson: JSON.stringify({ supportUserId: supportUser.id }),
+      },
+    });
+  }
+
+  // Ensure 4th published project exists for balanced 2x2 Featured Open Projects display
+  const analyticsProjectTitle = "Executive Revenue & Operations Analytics Dashboard";
+  const hasAnalyticsProject = await prisma.project.findFirst({
+    where: { title: analyticsProjectTitle },
+  });
+  if (!hasAnalyticsProject) {
+    await prisma.project.create({
+      data: {
+        clientId: dualUser.id,
+        categoryId: categories["data-analytics"],
+        title: analyticsProjectTitle,
+        description:
+          "Build an interactive SQL-backed executive dashboard tracking weekly order throughput, regional fulfillment SLAs, and automated cohort retention reports.",
+        status: "PUBLISHED",
+        budgetType: "FIXED",
+        currency: "NGN",
+        budgetMin: 75000000, // ₦750,000
+        budgetMax: 110000000, // ₦1,100,000
+        experienceLevel: "INTERMEDIATE",
+        durationLabel: "3-5 weeks",
+        skills: {
+          create: [
+            { skillId: skills["sql-analytics"]! },
+            { skillId: skills["postgresql"]! },
+          ],
+        },
       },
     });
   }
